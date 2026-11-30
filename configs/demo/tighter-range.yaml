@@ -1,0 +1,6 @@
+# Reuse demo: a tighter temperature range. Lists replace as a whole, so both range rules are restated. Rerunning with
+# this overlay skips Reading (same input and settings) and reruns only Preprocessing (a new rule, a new key).
+preprocessing:
+  range:
+    - {column: temperature, min: -20, max: 50}
+    - {column: pressure, min: 900, max: 1100}

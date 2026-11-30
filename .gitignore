@@ -1,0 +1,18 @@
+# Environments and caches
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated outputs (pipeline runs, benchmark data)
+outputs/
+bench/
+
+# Generated text output; tracked text documents are .md
+*.txt
+
+# Temporary directories a crashed run leaves behind (atomic publish, removal, the generator)
+*.tmp-*/

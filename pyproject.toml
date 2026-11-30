@@ -1,0 +1,65 @@
+[project]
+name = "dare"
+version = "0.1.0"
+description = "Data Analysis Reference Environment: a format-agnostic, streamed and reproducible data pipeline."
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "h5py>=3.16",
+    "luigi>=3.8.1",
+    "numpy>=2.4",
+    "pyarrow>=26",
+    "pydantic>=2.13,<3",
+    "pyyaml>=6.0",
+    "uproot>=5.7.8",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4",
+    "pytest>=9.2",
+    "pytest-cov>=7",
+    "ruff>=0.17",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# T20 enforces the no-print rule mechanically.
+select = ["E", "F", "I", "B", "UP", "RET", "SIM", "T20"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "scripts", "pipeline.py"]
+# luigi ships partial types (py.typed, but untyped functions such as build, LocalTarget and Task.complete): calls into
+# luigi alone are exempt from disallow_untyped_calls.
+untyped_calls_exclude = ["luigi"]
+
+# Format libraries that ship no type information (no py.typed): their values are Any, typed where they cross into
+# DARE's own code (the readers' annotations).
+[[tool.mypy.overrides]]
+module = ["h5py", "h5py.*", "pyarrow", "pyarrow.*", "uproot", "uproot.*"]
+ignore_missing_imports = true
+
+# A luigi task takes its parameters through the untyped Task.__init__(*args, **kwargs), and luigi's own mypy plugin
+# generates no typed constructor under this mypy: constructing a task is an untyped call, allowed only in the module
+# defining the tasks and in the test of their wiring.
+[[tool.mypy.overrides]]
+module = ["dare.tasks", "test_tasks"]
+disallow_untyped_calls = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "scripts"]
+addopts = "--cov=dare --cov-report=term"
+# luigi warns at import that range-task autoloading, which DARE never uses, will stop being its default.
+filterwarnings = ['ignore:\s*Autoloading range tasks by default has been deprecated:DeprecationWarning']

@@ -1,0 +1,3 @@
+dataset:
+  reader: arrow
+  source: data/example/sensors.arrow

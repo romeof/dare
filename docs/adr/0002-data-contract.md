@@ -1,0 +1,29 @@
+# ADR 0002: the data contract is declared in configuration and checked at the boundary
+
+Status: accepted
+
+## Context
+
+A file can store another dtype than expected, miss a column, carry an extra one, or hold missing values where none are
+allowed. Detecting this late, inside a rule, produces wrong results or confusing errors.
+
+## Decision
+
+The contract is a list of columns in the workflow configuration (`dataset.columns`): name, dtype, role (time, key,
+value), nullable flag and unit, validated by Pydantic (`src/dare/schema.py`). `validate_batch`
+(`src/dare/contract.py`) checks every batch a reader yields: exact column set and order, 1-D arrays of equal length,
+dtype equality, and no NaN in a non-nullable float column. Each violation raises `ContractError` with a located message
+(`source=… batch=k rows=a-b column=c: …`). Text formats parse straight into the declared types; a binary file storing
+another type is an error, never a silent cast. Preprocessing checks the stored schema of its input once, from metadata,
+before reading any row.
+
+## Consequences
+
+- One source of truth: the Arrow schema of the intermediate and every reader's projection derive from the same models.
+- Downstream code trusts a validated `Batch` and carries no defensive checks.
+- Trade-off: a dataset whose dtypes vary between files cannot be read without converting it first.
+
+## Alternatives
+
+- pandera: targets pandas DataFrames and brings pandas.
+- An Arrow schema as the contract: ties the declaration to one library and cannot express roles or units.

@@ -1,0 +1,3 @@
+dataset:
+  reader: jsonl
+  source: data/example/sensors.jsonl

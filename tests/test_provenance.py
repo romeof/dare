@@ -1,0 +1,82 @@
+"""Provenance: the git state of the code's repository or null, package versions, and the manifest round trip."""
+
+import importlib.metadata
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dare import provenance
+from dare.provenance import build_manifest, git_state, package_versions, read_manifest, start_clock, write_manifest
+from dare.schema import OutputsSection
+
+
+def test_git_absent_gives_null(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("dare.provenance.shutil.which", lambda name: None)
+    assert git_state(tmp_path) is None
+
+
+def test_directory_outside_any_repository_gives_null(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    outside = tmp_path / "plain"
+    outside.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert git_state(outside) is None
+
+
+@pytest.fixture
+def isolated_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Git calls see no global or system configuration and a neutral identity."""
+    empty = tmp_path / "gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.invalid")
+
+
+@pytest.mark.usefixtures("isolated_git")
+def test_repository_gives_its_commit_and_dirty_flag(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "code.txt").write_text("v1\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "code.txt"], ["commit", "-q", "-m", "first"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    state = git_state(repo)
+    assert state is not None
+    assert re.fullmatch(r"[0-9a-f]{40}", state["commit"])
+    assert state["dirty"] is False
+    (repo / "code.txt").write_text("v2\n", encoding="utf-8")
+    assert git_state(repo) == {"commit": state["commit"], "dirty": True}
+
+
+def test_versions_name_the_package_and_its_runtime_dependencies() -> None:
+    versions = package_versions()
+    assert versions["dare"] == importlib.metadata.version("dare")
+    assert {"numpy", "pyarrow", "h5py", "uproot", "luigi", "pydantic", "pyyaml"} <= set(versions)
+    assert "pytest" not in versions
+
+
+def test_manifest_round_trip(tmp_path: Path) -> None:
+    data = tmp_path / "input.bin"
+    data.write_bytes(b"abc")
+    manifest = build_manifest(
+        task="reading",
+        key="k1",
+        upstream_key=None,
+        output=tmp_path / "out",
+        sections={"outputs": OutputsSection(root="out")},
+        inputs=[data],
+        rows_in=3,
+        rows_out=2,
+        started=start_clock(),
+    )
+    digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"  # sha256 of b"abc"
+    assert manifest.inputs == [{"path": str(data.resolve()), "size": 3, "sha256": digest}]
+    assert manifest.sections == {"outputs": {"root": "out"}}
+    assert manifest.versions["dare"] == importlib.metadata.version("dare")
+    assert manifest.wall_s >= 0
+    assert manifest.git == git_state(provenance.PACKAGE_DIR)
+    write_manifest(tmp_path, manifest)
+    assert read_manifest(tmp_path) == manifest

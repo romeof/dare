@@ -1,0 +1,34 @@
+# Base workflow, free of any format: an overlay from configs/formats/ adds dataset.reader, .source and .options.
+dataset:
+  columns:
+    - {name: time_ns, dtype: int64, role: time, unit: ns}
+    - {name: sensor_id, dtype: int32, role: key}
+    - {name: temperature, dtype: float32, role: value, nullable: true, unit: degC}
+    - {name: pressure, dtype: float32, role: value, nullable: true, unit: hPa}
+    - {name: humidity, dtype: float32, role: value, nullable: true, unit: "%"}
+
+# prefetch_batches: the faster of 0 and 2 for each task in the benchmark (docs/performance.md); 0 runs in one thread.
+reading:
+  batch_rows: 65536
+  prefetch_batches: 2
+
+preprocessing:
+  batch_rows: 65536
+  prefetch_batches: 0
+  missing:
+    - {column: temperature, action: drop}
+    - {column: pressure, action: fill, value: 1013.25}
+    - {column: humidity, action: keep}
+  range:
+    - {column: temperature, min: -40, max: 85}
+    - {column: pressure, min: 900, max: 1100}
+  ordering:
+    - {key: sensor_id, time: time_ns}
+
+outputs:
+  root: outputs
+
+logging:
+  level: INFO
+  format: text
+  luigi_level: WARNING

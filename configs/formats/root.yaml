@@ -1,0 +1,5 @@
+dataset:
+  reader: root
+  source: data/example/sensors.root
+  options:
+    tree: sensors

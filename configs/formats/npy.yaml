@@ -1,0 +1,3 @@
+dataset:
+  reader: npy
+  source: data/example/sensors_npy

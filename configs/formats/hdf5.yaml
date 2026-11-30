@@ -1,0 +1,5 @@
+dataset:
+  reader: hdf5
+  source: data/example/sensors.h5
+  options:
+    group: sensors

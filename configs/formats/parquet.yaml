@@ -1,0 +1,3 @@
+dataset:
+  reader: parquet
+  source: data/example/sensors.parquet

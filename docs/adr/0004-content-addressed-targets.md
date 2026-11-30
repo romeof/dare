@@ -1,0 +1,45 @@
+# ADR 0004: content-addressed targets, published atomically
+
+Status: accepted
+
+## Context
+
+Luigi skips a task whose target exists. With fixed target paths a changed input or setting would silently reuse a
+stale output; cleaning every target before each build avoids that but disables Luigi's completeness model, so every run
+recomputes everything. Luigi's own temporary-path helper leaves its file behind when a task fails.
+
+## Decision
+
+- `Preprocessing.requires()` returns `Reading` (`src/dare/tasks.py`). Each task writes a directory
+  `<outputs.root>/<task>/<key>/` (`src/dare/keys.py`).
+- Reading's key hashes the dataset and reading sections and an input fingerprint: every resolved file's absolute path,
+  size and modification time. Preprocessing's key hashes Reading's key and its own section. Outputs and logging
+  settings are outside every key.
+- Every target is built in a temporary sibling and published by one `os.replace` (`src/dare/atomic.py`); a failed
+  build leaves no target and no temporary directory.
+- The intermediate between the tasks is a directory of Zstandard-compressed Parquet part files of at most 256 row
+  groups, one row group per batch, read back through the registered `parquet` reader. One module names it
+  (`src/dare/storage.py`).
+- `pipeline.py --force` removes the requested tasks' targets, downstream first, each moved aside in one step and then
+  deleted, so a failed removal never leaves a partial target.
+- Each build starts from fresh task instances: Luigi caches instances per process, and a memoized key could otherwise
+  outlive a changed input.
+
+## Consequences
+
+- Changing a preprocessing rule reruns Preprocessing only; an identical rerun runs nothing; a changed input or setting
+  never reads a stale output.
+- Every output carries a `manifest.json`: sections and their hashes, inputs with sha256, git commit and dirty flag,
+  versions, row counts and timings.
+- Trade-offs: old keys accumulate on disk until removed by hand. The fingerprint uses absolute paths and modification
+  times, so moving the checkout or touching the input recomputes even when the bytes are unchanged; hashing the
+  content instead would read every input in full before every run. Keys ignore the code version: after a code change
+  that alters outputs, existing outputs are reused until `pipeline.py --force` recomputes them (each manifest records
+  the git commit and the versions behind its output); hashing the code version instead would recompute everything
+  after any commit, a documentation change included.
+
+## Alternatives
+
+- Fixed targets cleaned before each build: correct, but nothing is ever reused.
+- A writer registry choosing the intermediate format by configuration: one more abstraction for a store the pipeline
+  owns and the user never reads directly.
