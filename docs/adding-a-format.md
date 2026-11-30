@@ -1,0 +1,112 @@
+# Adding a format
+
+## The reader contract
+
+A reader receives an opaque `source` string, its own options, the contract columns and the batch size. It answers two
+questions: which files does the source name (`_find`), and what are its stored units (`_iter_raw`). The base class
+`Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files and
+reports a missing source; it converts each unit, validates it against the contract and numbers it, so every error
+carries `source=… batch=k rows=a-b column=c`; and it wraps the exception classes the reader's library raises on a
+corrupt or foreign file (`LIBRARY_ERRORS`), keeping the original as the cause. Nothing in the contract assumes a file
+suffix, a single file, hierarchical keys, tree branches or a flat table: the NPY reader reads a directory of files, the
+Parquet reader a file or a directory of part files, the HDF5 reader a group of datasets, the ROOT reader the branches
+of a tree.
+
+## Walkthrough
+
+A new format is one reader module, its one import line, and its test. The worked example in this repository is
+[`tests/test_plugin.py`](../tests/test_plugin.py): a reader for a run-length text format that exists only in that
+test, registered there and run through `pipeline.py`. The walkthrough below adds a reader for
+[logfmt](https://brandur.org/logfmt), lines of `key=value` pairs.
+
+1. Create `src/dare/readers/logfmt.py`. `SingleFileReader` supplies `_find` for a one-file source; `LIBRARY_ERRORS`
+   lists the exceptions a malformed file raises; `require_columns` runs before the first unit; and each yielded unit
+   owns its memory (never a buffer refilled after the yield, since prefetched units wait in a queue):
+
+   ```python
+   """logfmt reader: one record per line, `key=value` pairs separated by spaces."""
+
+   from collections.abc import Generator
+   from typing import Any
+
+   import numpy as np
+   from numpy.typing import NDArray
+
+   from dare.readers.base import SingleFileReader, require_columns
+   from dare.readers.registry import register_reader
+
+
+   @register_reader
+   class LogfmtReader(SingleFileReader):
+       name = "logfmt"
+       LIBRARY_ERRORS = (ValueError,)  # a pair without "=" or a value that does not parse
+
+       def _iter_raw(self) -> Generator[dict[str, NDArray[Any]], None, None]:
+           with self._file().open(encoding="utf-8") as file:
+               records: list[dict[str, str]] = []
+               for number, line in enumerate(file):
+                   records.append(dict(pair.split("=", 1) for pair in line.split()))
+                   if number == 0:  # no header: the first record names the columns, checked once
+                       require_columns(records[0], self.columns, self.location)
+                   if len(records) == self.batch_rows:
+                       yield self._unit(records)
+                       records = []
+               if records:
+                   yield self._unit(records)
+
+       def _unit(self, records: list[dict[str, str]]) -> dict[str, NDArray[Any]]:
+           arrays = {}
+           for column in self.columns:
+               texts = [record.get(column.name, "nan") for record in records]
+               parse = np.float64 if column.numpy_dtype.kind == "f" else column.numpy_dtype
+               arrays[column.name] = np.array(texts, dtype=parse).astype(column.numpy_dtype)
+           return arrays
+   ```
+
+2. Register it: add one line to `src/dare/readers/__init__.py`:
+
+   ```python
+   from dare.readers import logfmt as logfmt
+   ```
+
+3. Test it: create `tests/test_logfmt.py`, which writes the example dataset as logfmt and runs it through the whole
+   pipeline:
+
+   ```python
+   """The logfmt reader reads the example dataset and runs through the pipeline."""
+
+   import json
+   from pathlib import Path
+
+   import generate
+
+   import pipeline
+
+   CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+   def test_logfmt_through_the_pipeline(tmp_path: Path) -> None:
+       data = generate.dataset()
+       texts = {name: array.astype(str) for name, array in data.items()}
+       rows = len(data["time_ns"])
+       source = tmp_path / "sensors.logfmt"
+       lines = (" ".join(f"{name}={texts[name][row]}" for name in data) for row in range(rows))
+       source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+       overlay = tmp_path / "logfmt.yaml"
+       overlay.write_text(json.dumps({"dataset": {"reader": "logfmt", "source": source.as_posix()}}))
+       out = (tmp_path / "out").as_posix()
+       args = ["--config", str(CONFIGS / "workflow.yaml"), "--overlay", str(overlay), "--set", f"outputs.root={out}"]
+       assert pipeline.main(args) == 0
+       (report,) = (tmp_path / "out" / "preprocessing").glob("*/report.json")
+       assert json.loads(report.read_text())["rows_out"] == 1992
+   ```
+
+4. Run it, then the whole suite:
+
+   ```
+   uv run pytest tests/test_logfmt.py -q
+   uv run pytest -q
+   ```
+
+The workflow, the data contract and Preprocessing are unchanged: `pipeline.py` reads the new format through its
+registered name. A production reader would hand parsing to a library rather than loop over lines in Python.

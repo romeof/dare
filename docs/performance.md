@@ -1,6 +1,6 @@
 # Performance
 
-Measured on one machine: AMD Ryzen 7 7735HS (8 cores, 16 threads), 29.7 GB RAM, NVMe SSD, Windows 11 Pro,
+Measured on one machine: AMD Ryzen 7 7735HS (8 cores, 16 threads), 29.75 GiB RAM, NVMe SSD, Windows 11 Pro,
 CPython 3.13.18, with the locked environment. The commands, with a data directory of your choice; the second multiplies
 the batches ([Many batches](#many-batches)):
 
@@ -274,6 +274,23 @@ Coalescing the small parser blocks is the one speed technique beyond plain vecto
 |---|---:|---:|
 | csv | 6.856 s | 6.217 s |
 | jsonl | 5.479 s | 4.356 s |
+
+## Larger than RAM
+
+A literal run of an input that cannot fit in memory: scale 750,000, 1.5 billion rows, 33.5 GiB decoded, 1.13 times
+this machine's 29.75 GiB of RAM, at prefetch 2 (about 120 GB of temporary disk):
+
+```
+uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2
+```
+
+| Kind | Name | Rows | Wall (s) | Million rows/s | Peak RSS (MiB) | Peak at 20 million rows (MiB) | Ratio |
+|---|---|---:|---:|---:|---:|---:|---:|
+| reader | parquet | 1,500,000,000 | 45.155 | 33.22 | 119.3 | 108.3 | 1.10 |
+| task | Reading | 1,500,000,000 | 550.515 | 2.72 | 138.5 | 116.9 | 1.18 |
+| task | Preprocessing | 1,494,000,000 | 622.841 | 2.40 | 156.1 | 135.2 | 1.15 |
+
+Every peak stays within 1.25 times its peak at 20 million rows, the scaled run's largest scale, over 75 times the rows.
 
 ## Known limits
 
