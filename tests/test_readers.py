@@ -1,7 +1,8 @@
 """Every reader (criterion 3): the shipped examples, round trips through the generator's writers, read modes, zero
 rows and column order; DARE-detected failures raise with no cause, library-detected ones are wrapped with theirs."""
 
-from pathlib import Path
+import shutil
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import generate
@@ -14,8 +15,8 @@ import uproot
 from helpers import FORMATS, LoadExample, ReadAll, assert_same_arrays
 from numpy.typing import NDArray
 
-from dare.errors import ContractError, ReaderError
-from dare.readers import REGISTRY, Reader, build_reader
+from dare.errors import ContractError, Location, ReaderError
+from dare.readers import REGISTRY, Reader, base, build_reader
 from dare.readers.hdf5 import Hdf5Reader
 from dare.schema import Column, DatasetSection, Dtype, Role
 
@@ -28,6 +29,7 @@ COLUMNS = (
     Column(name="ratio", dtype=Dtype.FLOAT32, role=Role.VALUE),
 )
 ROWS = 50
+BIT_PATTERNS = 20_000  # per float dtype: the audit's probe found no mismatch among 10**6 float32 and 10**5 float64
 
 
 def mixed() -> dict[str, NDArray[Any]]:
@@ -78,6 +80,28 @@ def test_bool_int_float_dataset_round_trips(fmt: str, tmp_path: Path, read_all: 
 
 
 @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+def test_text_formats_round_trip_float_bit_patterns(fmt: str, tmp_path: Path, read_all: ReadAll) -> None:
+    """Random finite float32 and float64 bit patterns, subnormals among them, written as the generator writes them
+    (shortest text) and read back bit for bit."""
+    rng = np.random.default_rng(6)
+    ratio = rng.integers(0, 2**32, 2 * BIT_PATTERNS, dtype=np.uint32).view(np.float32)
+    level = rng.integers(0, 2**64, 2 * BIT_PATTERNS, dtype=np.uint64).view(np.float64)
+    ratio, level = ratio[np.isfinite(ratio)][:BIT_PATTERNS], level[np.isfinite(level)][:BIT_PATTERNS]
+    assert np.any(np.abs(ratio) < np.finfo(np.float32).tiny)
+    assert np.any(np.abs(level) < np.finfo(np.float64).tiny)
+    arrays = {
+        "time_ns": np.arange(BIT_PATTERNS, dtype=np.int64),
+        "sensor_id": np.zeros(BIT_PATTERNS, dtype=np.int32),
+        "flag": np.zeros(BIT_PATTERNS, dtype=np.bool_),
+        "level": level,
+        "ratio": ratio,
+    }
+    found = read_all(reader(fmt, write(fmt, tmp_path, arrays)))
+    assert np.array_equal(found["ratio"].view(np.uint32), ratio.view(np.uint32))
+    assert np.array_equal(found["level"].view(np.uint64), level.view(np.uint64))
+
+
+@pytest.mark.parametrize("fmt", ["csv", "jsonl"])
 def test_small_blocks_are_coalesced_into_units_of_batch_rows(
     fmt: str, load_example: LoadExample, read_all: ReadAll
 ) -> None:
@@ -113,6 +137,20 @@ def test_npy_longer_than_its_header_yields_the_declared_rows(
 def test_zero_rows_yield_no_batch(fmt: str, options: dict[str, Any], tmp_path: Path) -> None:
     empty = {name: array[:0] for name, array in mixed().items()}
     assert list(reader(fmt, write(fmt, tmp_path, empty), **options).batches()) == []
+
+
+@pytest.mark.parametrize("content", [b"\n", b"  \n\n"])
+def test_blank_json_lines_file_yields_no_batch(content: bytes, tmp_path: Path) -> None:
+    source = tmp_path / "sensors.jsonl"
+    source.write_bytes(content)
+    assert list(reader("jsonl", source).batches()) == []
+
+
+def test_zero_byte_csv_is_a_wrapped_library_error(tmp_path: Path) -> None:
+    """A CSV without even a header names no column: unlike a header-only CSV, it is no zero-row input."""
+    source = tmp_path / "sensors.csv"
+    source.write_bytes(b"")
+    assert isinstance(read_error("csv", source).__cause__, pa.ArrowInvalid)
 
 
 @pytest.mark.parametrize("fmt", ["hdf5", "root", "parquet", "arrow", "csv", "jsonl"])
@@ -161,13 +199,75 @@ def test_parquet_part_missing_a_column_is_located(tmp_path: Path) -> None:
     split = {"part-0.parquet": {column: array[:25] for column, array in arrays.items()}, "part-1.parquet": second}
     source = write_parquet_parts(tmp_path / "parts", split)
     error = read_error("parquet", source)
-    assert str(error) == f"source={source} batch=1 rows=25-? column=ratio: the source has no such column"
+    part = source / "part-1.parquet"
+    assert str(error) == f"source={part} batch=1 rows=25-? column=ratio: the source has no such column"
     assert error.__cause__ is None
 
 
 def test_parquet_directory_without_part_files(tmp_path: Path) -> None:
     source = write_parquet_parts(tmp_path / "parts", {})
     assert str(read_error("parquet", source)) == f"source={source} batch=0 rows=0-?: source not found: no file to read"
+
+
+def test_resolve_after_a_stream_reports_at_the_configured_source(tmp_path: Path) -> None:
+    """A stream over a part directory leaves the location at its last part and batch; a later `resolve`, as Reading's
+    after its stream, still reports at the configured source, batch 0, row 0."""
+    arrays = mixed()
+    cuts = {"part-0.parquet": (0, 25), "part-1.parquet": (25, ROWS)}
+    split = {name: {column: array[a:b] for column, array in arrays.items()} for name, (a, b) in cuts.items()}
+    source = write_parquet_parts(tmp_path / "parts", split)
+    parquet = reader("parquet", source)
+    assert [batch.rows for batch in parquet.batches()] == [25, 25]
+    assert parquet.location == Location(str(source / "part-1.parquet"), 2, ROWS)
+    for name in split:
+        (source / name).unlink()
+    with pytest.raises(ReaderError) as caught:
+        parquet.resolve()
+    assert str(caught.value) == f"source={source} batch=0 rows=0-?: source not found: no file to read"
+
+
+def test_unpadded_parquet_parts_are_read_in_natural_order(tmp_path: Path, read_all: ReadAll) -> None:
+    """Eleven parts `part-1` … `part-11`, each the next time slice: `part-2` is read before `part-10`."""
+    arrays = mixed()
+    cuts = [ROWS * index // 11 for index in range(12)]
+    split = {
+        f"part-{index + 1}.parquet": {column: array[cuts[index] : cuts[index + 1]] for column, array in arrays.items()}
+        for index in range(11)
+    }
+    source = write_parquet_parts(tmp_path / "parts", split)
+    parquet = reader("parquet", source)
+    assert parquet.resolve() == tuple(source / f"part-{number}.parquet" for number in range(1, 12))
+    assert_same_arrays(read_all(parquet), arrays)
+
+
+def test_parquet_part_names_match_and_sort_case_sensitively(tmp_path: Path) -> None:
+    """`part-c.PARQUET` is read on no platform, and `part-B` sorts before `part-a` (66 < 97) on every platform."""
+    empty = {column: array[:0] for column, array in mixed().items()}
+    names = ("part-a.parquet", "part-B.parquet", "part-c.PARQUET")
+    source = write_parquet_parts(tmp_path / "parts", dict.fromkeys(names, empty))
+    assert reader("parquet", source).resolve() == (source / "part-B.parquet", source / "part-a.parquet")
+
+
+def test_natural_key_is_one_order_on_every_platform() -> None:
+    stems = ("part-10", "part-2", "part-1", "part-11", "part-01", "part-a", "part-B", "part-000001", "part-000000")
+    names = [f"{stem}.parquet" for stem in stems]
+    expected = ["part-000000", "part-000001", "part-01", "part-1", "part-2", "part-10", "part-11", "part-B", "part-a"]
+    for name in names:
+        assert base.natural_key(PurePosixPath(name)) == base.natural_key(PureWindowsPath(name))
+    for flavour in (PurePosixPath, PureWindowsPath):
+        assert [path.stem for path in sorted(map(flavour, names), key=base.natural_key)] == expected
+
+
+def test_npy_file_suffix_matches_case_sensitively(load_example: LoadExample, tmp_path: Path) -> None:
+    """A copy of the NPY example whose humidity file is named `humidity.NPY`: that file is not read, on any platform."""
+    workflow = load_example("npy")
+    source = tmp_path / "sensors_npy"
+    shutil.copytree(workflow.dataset.source, source)
+    (source / "humidity.npy").rename(source / "humidity.NPY")
+    dataset = workflow.dataset.model_copy(update={"source": str(source)})
+    with pytest.raises(ReaderError) as caught:
+        list(build_reader(dataset, workflow.reading.batch_rows).batches())
+    assert str(caught.value) == f"source={source} batch=0 rows=0-? column=humidity: the source has no such column"
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -269,6 +369,29 @@ def test_stored_dtype_other_than_the_contract(fmt: str, tmp_path: Path) -> None:
     assert caught.value.__cause__ is None
 
 
+@pytest.mark.parametrize("fmt", ["hdf5", "npy"])
+def test_big_endian_column_is_refused(fmt: str, load_example: LoadExample, tmp_path: Path) -> None:
+    """Byte order is part of the dtype: a big-endian copy of a float32 column is a located error, never a silent
+    conversion."""
+    workflow = load_example(fmt)
+    example = Path(workflow.dataset.source)
+    source = tmp_path / example.name
+    if fmt == "npy":
+        shutil.copytree(example, source)
+        np.save(source / "temperature.npy", np.load(source / "temperature.npy").astype(">f4"))
+    else:
+        shutil.copy2(example, source)
+        with h5py.File(source, "r+") as file:
+            group = file[generate.GROUP]
+            values = group["temperature"][()]
+            del group["temperature"]
+            group.create_dataset("temperature", data=values.astype(">f4"))
+    dataset = workflow.dataset.model_copy(update={"source": str(source)})
+    with pytest.raises(ContractError) as caught:
+        list(build_reader(dataset, workflow.reading.batch_rows).batches())
+    assert str(caught.value).endswith("column=temperature: dtype >f4, expected float32")
+
+
 def truncated(fmt: str, example: Path, directory: Path) -> Path:
     """A copy of the example cut so that reading it fails in the library, deterministically."""
     if fmt == "npy":
@@ -323,8 +446,10 @@ def test_truncated_file_is_a_wrapped_library_error(fmt: str, load_example: LoadE
 
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_foreign_file_is_a_wrapped_library_error(fmt: str, load_example: LoadExample, tmp_path: Path) -> None:
+    """The error names the configured source: the file, or the NPY directory, whose files are read in lockstep."""
     workflow = load_example(fmt)
-    wrapped(fmt, workflow.dataset, foreign(fmt, Path("data/example").resolve(), tmp_path))
+    source = foreign(fmt, Path("data/example").resolve(), tmp_path)
+    assert wrapped(fmt, workflow.dataset, source).location.source == str(source)
 
 
 @pytest.mark.parametrize("fmt", ["csv", "jsonl"])

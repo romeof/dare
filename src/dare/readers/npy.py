@@ -35,10 +35,11 @@ class NpyReader(Reader):
     options: MemoryMapOptions
 
     def _find(self) -> Iterable[Path]:
-        """The contract columns' files in the source directory; any other file is neither read nor listed."""
+        """The contract columns' files in the source directory (`<column>.npy`, the suffix matched case-sensitively);
+        any other file is neither read nor listed."""
         directory = Path(self.source)
         wanted = set(self.names)
-        found = directory.glob(f"*{FILE_SUFFIX}") if directory.is_dir() else ()
+        found = directory.glob(f"*{FILE_SUFFIX}", case_sensitive=True) if directory.is_dir() else ()
         return (path for path in found if path.stem in wanted and path.is_file())
 
     def _iter_raw(self) -> Generator[dict[str, NDArray[Any]], None, None]:

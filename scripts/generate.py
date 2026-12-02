@@ -7,8 +7,9 @@ values drawn inside the preprocessing bounds and defects injected at fixed rows 
 scale k the block repeats k times, each repetition 500 s later than the previous, so every rule's expected count is k
 times its base count. Data is built and written in chunks of `CHUNK_BLOCKS` blocks, so memory stays bounded at any
 scale, and a Parquet output of more chunks than one part file holds is a directory of part files under the same name.
-Every file is written under its final name inside a temporary directory and moved into place once all are complete;
-`SHA256SUMS` is written last, and only by a full scale-1 run.
+Every file is written under its final name inside a temporary directory, then, once all are complete, moved into place
+file by file; any run removes an existing `SHA256SUMS` before moving its files; only a full scale-1 run writes a new
+one, last. One generator run per `--out`: the temporary directory has a fixed name under it.
 """
 
 import argparse
@@ -95,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="output directory, used as given")
     parser.add_argument("--scale", type=int, default=1, help="number of 2,000-row blocks (default 1)")
     parser.add_argument("--formats", nargs="+", choices=FORMATS, default=list(FORMATS), help="default: all")
-    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--seed", type=int, default=SEED, help=f"random seed (default {SEED})")
     args = parser.parse_args(argv)
     if args.scale < 1:
         parser.error("--scale must be at least 1")
@@ -106,15 +107,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def generate(out: Path, scale: int, formats: Sequence[str], seed: int = SEED) -> None:
-    """Write the dataset at `scale` in `formats` into `out`, all or nothing; `SHA256SUMS` only on a full scale-1 run."""
+    """Write the dataset at `scale` in `formats` into `out`: written in a temporary folder first, then moved into place
+    file by file; any run removes an existing `SHA256SUMS` before its moves, and only a full scale-1 run writes a new
+    one, last."""
     with temp_directory(out / TEMP_NAME) as temp:
         for name in formats:
             WRITERS[name](temp / FILES[name], COLUMNS, scale * BLOCK_ROWS, chunks(scale, seed))
+        sums = out / SUMS_FILE
+        if sums.is_file():
+            sums.unlink()
+            logger.info("removed %s: only a full scale-1 run writes it anew, last", SUMS_FILE)
         for name in formats:
             _move(temp / FILES[name], out / FILES[name])
         if scale == 1 and set(formats) == set(FORMATS):
             _write_sums(temp / SUMS_FILE, out)
-            os.replace(temp / SUMS_FILE, out / SUMS_FILE)
+            os.replace(temp / SUMS_FILE, sums)
 
 
 def dataset(scale: int = 1, seed: int = SEED) -> dict[str, NDArray[Any]]:

@@ -2,6 +2,7 @@
 the source that supplied the offending value and its dotted path."""
 
 import copy
+import math
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +92,7 @@ def test_bad_dtype(tmp_path: Path) -> None:
     columns = copy.deepcopy(BASE["dataset"]["columns"])
     columns[0]["dtype"] = "int128"
     config = with_columns(tmp_path, *columns)
-    message = "Input should be 'int64', 'int32', 'float64', 'float32' or 'bool'"
+    message = "Input should be 'int64', 'int32', 'float64', 'float32' or 'bool' (got 'int128': str)"
     fails(config, f"{config}: dataset.columns.0.dtype: {message}")
 
 
@@ -171,15 +172,29 @@ def test_min_above_max(tmp_path: Path) -> None:
 
 def test_bool_bound(tmp_path: Path) -> None:
     config = with_preprocessing(tmp_path, range=[{"column": "temperature", "min": True, "max": 1}])
-    message = "Input should be a valid integer; Input should be a valid number"
+    message = "Input should be a valid integer; Input should be a valid number (got True: bool)"
     fails(config, f"{config}: preprocessing.range.0.min: {message}")
 
 
 @pytest.mark.parametrize("value", [True, "1013.25"])
 def test_bool_or_string_fill_value(tmp_path: Path, value: object) -> None:
     config = with_preprocessing(tmp_path, missing=[{"column": "temperature", "action": "fill", "value": value}])
-    message = "Input should be a valid integer; Input should be a valid number"
+    message = f"Input should be a valid integer; Input should be a valid number (got {value!r}: {type(value).__name__})"
     fails(config, f"{config}: preprocessing.missing.0.value: {message}")
+
+
+@pytest.mark.parametrize(("bound", "value"), [("max", 1.0e39), ("min", -1.0e39)])
+def test_finite_float_bound_overflowing_the_column_dtype(tmp_path: Path, bound: str, value: float) -> None:
+    """Written by `yaml.safe_dump` as `1.0e+39`, a float: `1.0e39` without the exponent's sign loads as a string."""
+    config = with_preprocessing(tmp_path, range=[{"column": "temperature", "min": -40, "max": 85, bound: value}])
+    message = f"bound {value!r} overflows float32; use .inf for an open side"
+    fails(config, f"{config}: preprocessing.range.0.{bound}: {message}")
+
+
+def test_infinite_bounds_leave_both_sides_open(tmp_path: Path) -> None:
+    config = with_preprocessing(tmp_path, range=[{"column": "temperature", "min": -math.inf, "max": math.inf}])
+    (rule,) = load_workflow(config, [], []).preprocessing.range
+    assert (rule.min, rule.max) == (-math.inf, math.inf)
 
 
 def test_two_range_rules_on_one_column(tmp_path: Path) -> None:
@@ -274,6 +289,34 @@ def test_set_errors(tmp_path: Path, item: str, message: str) -> None:
     with pytest.raises(ConfigError) as caught:
         load_workflow(base(tmp_path), [], [item])
     assert str(caught.value).startswith(message)
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ("outputs.root=no", "--set: outputs.root: Input should be a valid string (got False: bool)"),
+        ("reading.batch_rows=1e5", "--set: reading.batch_rows: Input should be a valid integer (got '1e5': str)"),
+        (
+            "reading.batch_rows=1.0e+5",
+            "--set: reading.batch_rows: Input should be a valid integer (got 100000.0: float)",
+        ),
+    ],
+)
+def test_set_values_yaml_retypes_are_shown_with_their_type(tmp_path: Path, item: str, message: str) -> None:
+    """YAML 1.1 reads `no` as False, `1e5` (no dot, no exponent sign) as a string and `1.0e+5` as a float: the message
+    shows what it read."""
+    fails(base(tmp_path), message, sets=[item])
+
+
+def test_a_long_value_shown_is_abbreviated(tmp_path: Path) -> None:
+    """A section of the wrong type shows its value abbreviated (`reprlib`), so the error stays one short line."""
+    overlay = write(tmp_path / "overlay.yaml", {"reading": list(range(10))})
+    message = "Input should be a valid dictionary or instance of StreamSection (got [0, 1, 2, 3, 4, 5, ...]: list)"
+    fails(base(tmp_path), f"{overlay}: reading: {message}", [overlay])
+
+
+def test_set_reads_a_leading_zero_as_octal(tmp_path: Path) -> None:
+    assert load_workflow(base(tmp_path), [], ["reading.batch_rows=010"]).reading.batch_rows == 8
 
 
 def test_error_in_an_overlay_names_the_overlay(tmp_path: Path) -> None:

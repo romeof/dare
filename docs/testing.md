@@ -1,25 +1,25 @@
 # Testing
 
-`uv run pytest -q` runs the suite in under a minute; coverage is printed, not enforced. The tests sit at the
-boundaries, each module answering one question:
+`uv run pytest -q` runs the suite in about 40 s on the machine of the README's [Performance](../README.md#performance)
+section; coverage is printed, not enforced. The tests sit at the boundaries, each module answering one question:
 
 | Module | Question |
 |---|---|
-| `tests/test_config.py` | Does every bad configuration fail before any task, naming its source file and dotted path? |
+| `tests/test_config.py` | Does every bad configuration fail before any task, naming its source, the dotted path of a key at fault and, after an enum, type or parsing error, the value YAML read (abbreviated when long), a finite float bound that overflows its column included? |
 | `tests/test_contract.py` | Does each contract violation fail with its located message? |
-| `tests/test_readers.py` | Does every reader read its example, round-trip bool, int and float data, handle zero rows, and fail with the right class, location and cause? |
+| `tests/test_readers.py` | Does every reader read its example, round-trip bool, int and float data (random float bit patterns through the text formats), handle zero rows (a blank JSON Lines file included), read part files in natural, case-sensitive name order, and fail with the right class, location and cause? |
 | `tests/test_equivalence.py` | Do all seven formats yield identical values and dtypes? |
-| `tests/test_rules.py` | Does each rule family do exactly its job, with int64 exactness and a per-row reference for the ordering rule? |
+| `tests/test_rules.py` | Does each rule family do exactly its job, with int64 exactness, stored infinities, two ordering rules and a per-row reference for the ordering rule? |
 | `tests/test_streaming.py` | Does a failure in producer or consumer re-raise the identical exception, leaving no thread and a closed source? |
-| `tests/test_atomic.py` | Does every failure leave neither a partial target nor a temporary directory? |
-| `tests/test_storage.py` | Does the intermediate store one row group per batch, in part files of bounded size, and refuse a mismatched schema in any part? |
-| `tests/test_stages.py` | Are outputs identical for batch sizes 1, 7, 1,000 and whole, byte-identical across reruns, and clean after a failure? |
-| `tests/test_tasks.py` | Does Luigi rerun only what changed, nothing on an identical rerun, everything with `--force`? |
-| `tests/test_pipeline.py` | Does the example match the hand-derived oracle, with the right summary, exit codes and error lines? |
+| `tests/test_atomic.py` | Does every failure leave no partial target, and no temporary directory except the `<target>.tmp-<pid>` a failed deletion leaves; does the next build or removal sweep what a killed process left, and only that; is a target another process publishes first a located error? |
+| `tests/test_storage.py` | Does the intermediate store one row group per batch, in part files of bounded size, refuse a mismatched schema in any part, and name a damaged part? |
+| `tests/test_stages.py` | Are outputs identical for batch sizes 1, 7, 1,000 and whole, byte-identical across reruns, and clean after a failure, an input changed after its key's fingerprint included? |
+| `tests/test_tasks.py` | Does Luigi rerun only what changed, nothing on an identical rerun, everything with `--force`, and reuse an output whose input kept its size and modification time (the documented limit)? |
+| `tests/test_pipeline.py` | Does the example match the hand-derived oracle, with the right summary, exit codes, error lines and log formats; is a folder without a manifest invalid, while one holding a copied manifest is skipped and its downstream task fails before its build; is a target another run published reported as that run's, and a task Luigi ran as a copy (`[core] parallel_scheduling`) as this run's? |
 | `tests/test_plugin.py` | Does a reader defined only in a test run through the full pipeline? |
 | `tests/test_boundaries.py` | Does no workflow module name a format or a format library, and only the task module import Luigi? |
-| `tests/test_data.py` | Do the committed examples match their checksums and their regeneration? |
-| `tests/test_describe.py`, `tests/test_benchmark.py`, `tests/test_logconfig.py`, `tests/test_provenance.py` | Do the scripts, the logging setup and the manifest work as documented? |
+| `tests/test_data.py` | Do the committed examples match their checksums and their regeneration, and does the generator remove a stale checksum file before its moves? |
+| `tests/test_describe.py`, `tests/test_benchmark.py`, `tests/test_logconfig.py`, `tests/test_provenance.py` | Do the scripts, the logging setup and the manifest work as documented, with bounded subprocesses and the git state of a repository without a commit? |
 
 The benchmark is a script, never part of the test run: `tests/test_benchmark.py` only exercises its wiring at the
 smallest scale. CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs the README's getting-started

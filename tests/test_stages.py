@@ -5,6 +5,8 @@ temporary directory and no thread."""
 import hashlib
 import json
 import math
+import os
+import shutil
 import threading
 from collections.abc import Generator, Iterable
 from pathlib import Path
@@ -13,14 +15,17 @@ from typing import Any, ClassVar
 import generate
 import numpy as np
 import pytest
-from helpers import LoadExample, ReadAll, Register, assert_same_arrays
+from helpers import LoadExample, ReadAll, Register, assert_same_arrays, stored_digest
 from numpy.typing import NDArray
 
+from dare import keys
 from dare.constants import REPORT_FILE
 from dare.contract import Batch
+from dare.errors import ReaderError
+from dare.provenance import Manifest
 from dare.readers import Reader
 from dare.rules import BatchCounts, RuleSet
-from dare.schema import Column, PreprocessingSection, StreamSection, Workflow
+from dare.schema import Column, DatasetSection, PreprocessingSection, StreamSection, Workflow
 from dare.stages import run_preprocessing, run_reading
 from dare.storage import DATA_DIR, PART_ROW_GROUPS, open_intermediate
 
@@ -57,25 +62,21 @@ def sized(workflow: Workflow, batch_rows: int, prefetch: int = 0) -> tuple[Strea
     return workflow.reading.model_copy(update=update), workflow.preprocessing.model_copy(update=update)
 
 
+def fingerprinted_reading(dataset: DatasetSection, reading: StreamSection, target: Path) -> Manifest:
+    """`run_reading` with the input fingerprint taken just before, as the Reading task takes it for its key."""
+    return run_reading(dataset, reading, target, keys.input_fingerprint(dataset, reading))
+
+
 def both(workflow: Workflow, root: Path, batch_rows: int, prefetch: int = 0) -> tuple[Path, Path]:
     reading, preprocessing = sized(workflow, batch_rows, prefetch)
     reading_dir, preprocessing_dir = root / "reading", root / "preprocessing"
-    run_reading(workflow.dataset, reading, reading_dir)
+    fingerprinted_reading(workflow.dataset, reading, reading_dir)
     run_preprocessing(reading_dir, workflow.dataset.columns, preprocessing, preprocessing_dir)
     return reading_dir, preprocessing_dir
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def stored_digest(directory: Path) -> str:
-    """One digest of the stored intermediate: every part's name and bytes, in name order."""
-    digest = hashlib.sha256()
-    for part in sorted((directory / DATA_DIR).iterdir()):
-        digest.update(part.name.encode())
-        digest.update(part.read_bytes())
-    return digest.hexdigest()
 
 
 def test_outputs_are_identical_for_any_batch_size(load_example: LoadExample, read_all: ReadAll, tmp_path: Path) -> None:
@@ -130,7 +131,7 @@ def test_producer_failure_in_reading(
     dataset = workflow.dataset.model_copy(update={"reader": "failing", "source": str(generate.__file__), "options": {}})
     target = tmp_path / "reading"
     with pytest.raises(ReadFailure) as caught:
-        run_reading(dataset, sized(workflow, 64, prefetch)[0], target)
+        fingerprinted_reading(dataset, sized(workflow, 64, prefetch)[0], target)
     assert caught.value is FailingReader.error
     assert_clean(target)
 
@@ -152,7 +153,7 @@ def test_consumer_failure_in_reading(
     workflow = load_example("hdf5")
     target = tmp_path / "reading"
     with pytest.raises(ConsumeFailure) as caught:
-        run_reading(workflow.dataset, sized(workflow, 64, prefetch)[0], target)
+        fingerprinted_reading(workflow.dataset, sized(workflow, 64, prefetch)[0], target)
     assert caught.value is error
     assert_clean(target)
 
@@ -201,3 +202,51 @@ def test_consumer_failure_in_preprocessing(
     assert caught.value is error
     assert_clean(target)
     assert np.array_equal(calls, [0, 64, 128])
+
+
+def changed_input_error(
+    dataset: DatasetSection, reading: StreamSection, target: Path, fingerprint: "tuple[keys.InputStat, ...]"
+) -> str:
+    """The located error of a Reading build whose input no longer matches `fingerprint`; nothing is published."""
+    with pytest.raises(ReaderError) as caught:
+        run_reading(dataset, reading, target, fingerprint)
+    assert_clean(target)
+    return str(caught.value)
+
+
+def test_an_input_modified_after_its_fingerprint_fails_the_build(load_example: LoadExample, tmp_path: Path) -> None:
+    workflow = load_example("hdf5")
+    source = Path(shutil.copy2(workflow.dataset.source, tmp_path / "sensors.h5"))
+    dataset = workflow.dataset.model_copy(update={"source": str(source)})
+    fingerprint = keys.input_fingerprint(dataset, workflow.reading)
+    before = source.stat()
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+    after = source.stat()
+    assert changed_input_error(dataset, workflow.reading, tmp_path / "reading", fingerprint) == (
+        f"source={source.resolve()} batch=0 rows=0-?: the input changed during the run: size {before.st_size}, "
+        f"mtime_ns {before.st_mtime_ns} -> size {after.st_size}, mtime_ns {after.st_mtime_ns}"
+    )
+
+
+def test_an_input_vanished_after_its_fingerprint_fails_the_build(load_example: LoadExample, tmp_path: Path) -> None:
+    workflow = load_example("hdf5")
+    absent = str((tmp_path / "absent.h5").resolve())
+    fingerprint = (*keys.input_fingerprint(workflow.dataset, workflow.reading), keys.InputStat(absent, 7, 11))
+    error = changed_input_error(workflow.dataset, workflow.reading, tmp_path / "reading", fingerprint)
+    assert error == f"source={absent} batch=0 rows=0-?: the input changed during the run: size 7, mtime_ns 11 -> absent"
+
+
+def test_a_part_added_after_the_fingerprint_fails_the_build(load_example: LoadExample, tmp_path: Path) -> None:
+    workflow = load_example("parquet")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    for name in ("part-0.parquet", "part-1.parquet"):
+        shutil.copy2(workflow.dataset.source, parts / name)
+    dataset = workflow.dataset.model_copy(update={"source": str(parts)})
+    fingerprint = keys.input_fingerprint(dataset, workflow.reading)
+    added = Path(shutil.copy2(workflow.dataset.source, parts / "part-2.parquet")).resolve()
+    stat = added.stat()
+    assert changed_input_error(dataset, workflow.reading, tmp_path / "reading", fingerprint) == (
+        f"source={added} batch=0 rows=0-?: the input changed during the run: absent -> size {stat.st_size}, "
+        f"mtime_ns {stat.st_mtime_ns}"
+    )

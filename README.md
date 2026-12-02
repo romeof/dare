@@ -70,8 +70,10 @@ rows and keeps 1,992; `outputs/` (ignored by git) receives `outputs/<task>/<key>
 report and a manifest.
 
 - **Other formats:** swap the overlay, e.g. `--overlay configs/formats/parquet.yaml`; all seven give identical results.
-- **Configuration:** override one value with `--set`, e.g. `--set outputs.root=D:/runs`; rules are lists, so change them
-  through an overlay such as `configs/demo/tighter-range.yaml`. `pipeline.py --force` recomputes every task.
+- **Configuration:** override one value with `--set`, e.g. `--set outputs.root=../runs`; the value is a YAML 1.1
+  scalar: quote strings YAML would retype (`'no'`, `'yes'`); `010` is octal (8), and `1e5` stays a string (a YAML 1.1
+  float needs a dot, and its exponent a sign: `1.0e+5`). Rules are lists, so change them through an overlay such as
+  `configs/demo/tighter-range.yaml`. `pipeline.py --force` recomputes every task.
 - **Reuse:** run the pipeline twice, then a third time with `--overlay configs/demo/tighter-range.yaml` added. The
   second run skips both tasks; the third skips Reading and reruns only Preprocessing:
 
@@ -84,8 +86,11 @@ report and a manifest.
   INFO pipeline: Preprocessing ran: …
   ```
 
-- **Tests:** `uv run pytest -q` runs 279 tests in under a minute, with 100 % line coverage of the package; what each
-  test module proves is in [`docs/testing.md`](docs/testing.md).
+  A skipped task's line shows the reused output's recorded time and path.
+
+- **Tests:** `uv run pytest -q` runs 336 tests in about 40 s on the machine of [Performance](#performance), with 100 %
+  line coverage of the package on Windows (the Win32 process check runs only there); what each test module proves is in
+  [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
   registration and its test.
 
@@ -100,25 +105,29 @@ report and a manifest.
 - **Workflow orchestration:** a Luigi DAG with content-addressed targets, isolated in one module; the task logic is
   plain Python, tested without Luigi.
 - **Configuration and validation:** Pydantic v2 models, frozen and refusing unknown keys; a base file, overlays and
-  `--set` merged in order, with every error naming the file and dotted path that supplied the value.
-- **Concurrency:** a bounded producer/consumer thread that re-raises the producer's original exception and never
-  outlives its stream.
+  `--set` merged in order, with every error naming its source (a file, `--set` or the merged config) and, when a key
+  is at fault, its dotted path.
+- **Concurrency:** a bounded producer/consumer thread that re-raises the producer's original exception and stops with
+  its consumer, or reports a `StreamError` when it does not stop within 30 s.
 - **Robust I/O:** every output directory is published with one atomic rename; errors carry their location and
   original cause.
-- **Logging:** the standard library, text or JSON, one summary line per task.
+- **Logging:** the standard library, text or JSON, one summary line per task (INFO; an invalid target's line at
+  ERROR); the settings are in [`docs/practices.md`](docs/practices.md#logging).
 - **Testing:** pytest at every boundary: a hand-derived end-to-end oracle, exact cross-format equivalence, batch-size
   independence, failure injection for threads and writes, and a reader defined only in a test.
-- **Reproducibility:** a locked environment, seeded data with checksums, a manifest per output, byte-identical reruns,
-  and CI on Windows and Linux with both supported Pythons.
+- **Reproducibility:** a locked environment, seeded data with checksums, a manifest per output, data and reports
+  byte-identical on rerun in that environment (manifest timestamps aside), and CI on Windows and Linux with both
+  supported Pythons.
 
 **Data science**
 
 - **Data ingestion:** seven formats spanning hierarchical (HDF5), tree (ROOT), columnar on disk (Parquet) and in memory
   (Arrow IPC), row text (CSV), semi-structured (JSON Lines) and multi-file (NPY) layouts, all mapped to one common
-  representation: a batch of 1-D NumPy columns.
+  representation: a batch of 1-D NumPy columns; each format's example file, reader and reason for its choice are in
+  [`docs/formats.md`](docs/formats.md).
 - **Data quality:** a declared data contract (columns, dtypes, nullability, units) checked on every batch.
 - **Data cleaning:** missing-value, range and per-key ordering and duplicate rules, vectorized on NumPy boolean masks,
-  with a report of every row each rule dropped or filled.
+  with a report of how many rows each rule dropped or filled, and the first ten of them.
 - **Large-dataset processing:** streaming in fixed-size batches and bounded Parquet part files, measured through an
   input larger than RAM.
 - **Performance measurement:** one fresh process per benchmark cell, scales spanning 100x, peak memory and wall time
@@ -147,7 +156,7 @@ at most that many batches ahead.
 
 | Component | Role |
 |---|---|
-| `pipeline.py` | Entry point: loads and validates the configuration, builds the DAG, runs Luigi, prints one summary line per task, exits 1 on any failure |
+| `pipeline.py` | Entry point: loads and validates the configuration, builds the DAG, runs Luigi, logs one summary line per task (INFO; an invalid target's line at ERROR); exits 0 on success, 1 on a failed task, an invalid target or a located error, 2 on a usage error |
 | `configs/` | `workflow.yaml` (the data contract, the rules, batch sizes, logging) and one overlay per example format |
 | `src/dare/schema.py`, `config.py` | Pydantic models of every section; the merge of base, overlays and `--set`, recording each value's source |
 | `src/dare/readers/` | The reader contract (`base.py`), the registry and one module per format |
@@ -181,7 +190,7 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 | Common representation: a batch of 1-D NumPy columns ([ADR 0001](docs/adr/0001-common-representation.md)) | Every library can produce it, and every rule vectorizes on it directly. | NumPy has no native nulls: only float columns are nullable (NaN), and v1 holds numeric and bool columns only. |
 | Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first. |
 | One reader contract, readers registered by name ([ADR 0003](docs/adr/0003-reader-contract-and-registry.md)) | A new format needs no change to the workflow, the contract or the rules; the core never branches on a format. | The configuration names its reader explicitly instead of guessing from a file suffix. |
-| Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a changed input never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
+| Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a change of an input's path, size or modification time never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
 | Measured streaming ([ADR 0005](docs/adr/0005-measured-streaming.md)) | Fixed-size batches and part files of bounded size keep memory flat for inputs larger than RAM; the producer thread and memory maps are used only where measured to help. | A per-batch overhead; small text-parser blocks cost some speed on large text files. |
 | Three rule families, output independent of the batch size ([ADR 0007](docs/adr/0007-preprocessing-rules.md)) | Missing-value, range and ordering rules vectorize on boolean masks and give the same result for any batch size. | No rule needing global statistics (outliers); the ordering rule loops over the keys present in each batch. |
 | Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi, and Luigi could be replaced by another scheduler. | One more layer between the tasks and their logic. |
@@ -217,7 +226,8 @@ the four reader fixes the measurements forced are in [`docs/performance.md`](doc
   [mypy](https://mypy-lang.org/): environment, tests, lint and types.
 
 **Data:** synthetic only. `scripts/generate.py` writes a sensor-style dataset (time, key and three float channels, with
-planted missing values, out-of-range values and duplicates) from a fixed seed; no external data source is used.
+planted missing values, out-of-range values and duplicates) from a fixed seed; no external data source is used. The
+seven example files, their readers and why these formats were chosen: [`docs/formats.md`](docs/formats.md).
 
 **Limitations**
 
@@ -226,7 +236,8 @@ planted missing values, out-of-range values and duplicates) from a fixed seed; n
 - **Output keys:** they hash the configuration and the input fingerprint, never the code; after a code change that
   alters outputs, run `pipeline.py --force`. Old outputs accumulate until removed.
 - **A single large Parquet input file:** its footer grows by about 5 KiB per row group while the file is read; store
-  an input of many thousands of row groups as a directory of part files, which the reader streams one file at a time.
+  an input of many thousands of row groups as a directory of part files, which the reader streams one file at a time,
+  in natural name order (`part-2` before `part-10`).
 - **Memory maps:** an option for Arrow IPC and NPY, off by default, since mapped pages grow peak memory with the file.
 - **Platforms:** CI runs on Windows and Linux; the performance figures are from Windows only.
 

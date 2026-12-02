@@ -1,16 +1,21 @@
 """JSON Lines reader: one object per line, parsed against the contract's schema, block by block.
 
 JSON Lines has no header: a contract key absent from a row reads as a null (NaN in a nullable column, a located
-error otherwise), and keys outside the contract are ignored.
+error otherwise), and keys outside the contract are ignored. A file holding nothing but JSON whitespace (none at all
+included) reads as zero rows.
 """
 
 from collections.abc import Generator
+from pathlib import Path
 from typing import Any
 
 import pyarrow.json as pajson
 
+from dare.constants import BLOCK_BYTES
 from dare.readers.columnar import ArrowReader, BlockOptions, coalesce
 from dare.readers.registry import register_reader
+
+_JSON_WHITESPACE = b" \t\r\n"  # the four whitespace bytes JSON allows
 
 
 @register_reader
@@ -21,9 +26,19 @@ class JsonlReader(ArrowReader):
 
     def _iter_raw(self) -> Generator[Any, None, None]:
         path = self._file()
-        if path.stat().st_size == 0:  # zero rows: the library refuses empty input
+        if _blank(path):  # zero rows: the library refuses an input without a value
             return
         read = pajson.ReadOptions(block_size=self.options.block_size)
         parse = pajson.ParseOptions(explicit_schema=self.schema, unexpected_field_behavior="ignore")
         with pajson.open_json(path, read_options=read, parse_options=parse) as reader:
             yield from coalesce(reader, self.batch_rows)
+
+
+def _blank(path: Path) -> bool:
+    """Whether the file holds only JSON whitespace, read block by block up to its first other byte: one block for a
+    file of rows."""
+    with path.open("rb") as file:
+        while block := file.read(BLOCK_BYTES):
+            if block.strip(_JSON_WHITESPACE):
+                return False
+    return True

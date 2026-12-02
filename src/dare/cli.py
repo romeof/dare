@@ -1,4 +1,4 @@
-"""The entry-point layer shared by `pipeline.py` and the scripts: arguments, startup, and the error boundary."""
+"""The entry-point layer shared by `pipeline.py` and `scripts/describe.py`: arguments, startup, the error boundary."""
 
 import argparse
 import logging
@@ -29,8 +29,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="DOTTED.KEY=VALUE",
-        help="set one mapping value to a YAML scalar (repeatable); lists cannot be addressed, so rules, which are "
-        "lists, change through an overlay",
+        help="set one mapping value to a YAML 1.1 scalar (repeatable): quote strings YAML would retype ('no', 'yes'); "
+        "010 is octal (8), and 1e5 stays a string (a float needs a dot, and its exponent a sign: 1.0e+5); lists cannot "
+        "be addressed, so rules, which are lists, change through an overlay",
     )
 
 

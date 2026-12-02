@@ -1,8 +1,8 @@
 """Provenance: the manifest written beside every task output.
 
 It records what produced the output: the task, its key and upstream key, its configuration sections and their hashes,
-its inputs with their sha256, the code (git commit and dirty flag of the repository holding the running package, or
-null), the Python, package and dependency versions, the row counts and the timings.
+its inputs with their sha256, the code (git commit and dirty flag of the repository holding the running package, the
+commit null before the first one; or null), the Python, package and dependency versions, the row counts and the timings.
 """
 
 import hashlib
@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from dare.atomic import write_json
-from dare.constants import GIT_NOT_A_REPOSITORY, MANIFEST_FILE
+from dare.constants import GIT_NO_SUCH_REVISION, GIT_NOT_A_REPOSITORY, GIT_TIMEOUT_S, MANIFEST_FILE
+from dare.errors import ProvenanceError, TargetError
 from dare.schema import Frozen
 
 PACKAGE = __name__.partition(".")[0]
@@ -91,26 +93,61 @@ def build_manifest(
 
 
 def write_manifest(directory: Path, manifest: Manifest) -> None:
-    write_json(directory / MANIFEST_FILE, asdict(manifest))
+    write_json(manifest_path(directory), asdict(manifest))
 
 
 def read_manifest(directory: Path) -> Manifest:
-    return Manifest(**json.loads((directory / MANIFEST_FILE).read_text(encoding="utf-8")))
+    """The manifest of the task output in `directory`; a folder without one is a `TargetError`."""
+    path = manifest_path(directory)
+    if not path.is_file():
+        raise TargetError(f"no manifest at {path}: not a task output")
+    return Manifest(**json.loads(path.read_text(encoding="utf-8")))
+
+
+def manifest_path(directory: Path) -> Path:
+    """Where the manifest of the task output in `directory` lives: the one place naming its file."""
+    return directory / MANIFEST_FILE
 
 
 def git_state(directory: Path) -> dict[str, Any] | None:
-    """The commit and dirty flag of the repository holding `directory`; null when git is absent or `directory` lies in
-    no repository. Both are detected without an exception handler: `which` and git's own return code."""
+    """The commit and dirty flag of the repository holding `directory`; null when git is absent or exits 128, its fatal
+    error (`directory` lies in no repository, or git refuses the repository, for example one whose owner it does not
+    trust); `commit` is null in a repository without a commit. All three are detected without an exception handler:
+    `which` and git's own return codes. Each git command is bounded (`_git`)."""
     git = shutil.which("git")
     if git is None:
         return None
-    head = subprocess.run([git, "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = _git(git, directory, "rev-parse", "--verify", "--quiet", "HEAD")
     if head.returncode == GIT_NOT_A_REPOSITORY:
         return None
-    head.check_returncode()
-    status = subprocess.run([git, "-C", str(directory), "status", "--porcelain"], capture_output=True, text=True)
+    unborn = head.returncode == GIT_NO_SUCH_REVISION
+    if not unborn:
+        head.check_returncode()
+    status = _git(git, directory, "status", "--porcelain")
     status.check_returncode()
-    return {"commit": head.stdout.strip(), "dirty": bool(status.stdout.strip())}
+    return {"commit": None if unborn else head.stdout.strip(), "dirty": bool(status.stdout.strip())}
+
+
+def _git(git: str, directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`git -C <directory> <args>` with its standard output, bounded at `GIT_TIMEOUT_S`: no answer in time is a
+    `ProvenanceError`, so the task fails located and publishes nothing.
+
+    The output goes to a temporary file and the standard error is discarded, never through a pipe: the timeout kills
+    the process it started, but Git for Windows' `cmd` launcher leaves its git running with the pipe's write end open,
+    and `subprocess.run` would wait for that git to end; with no pipe, it returns at the bound. The output is a commit
+    id or porcelain paths, which git quotes to ASCII by default; it is decoded as UTF-8, an undecodable byte replaced:
+    with `core.quotePath=false` a path is printed in its own bytes, and only whether any path is printed is used."""
+    with tempfile.TemporaryFile() as output:
+        try:
+            done = subprocess.run(
+                [git, "-C", str(directory), *args], stdout=output, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProvenanceError(
+                f"{directory}: git did not answer within {GIT_TIMEOUT_S} s: git {' '.join(args)}"
+            ) from exc
+        output.seek(0)
+        return subprocess.CompletedProcess(done.args, done.returncode, output.read().decode("utf-8", errors="replace"))
 
 
 def package_versions() -> dict[str, str]:

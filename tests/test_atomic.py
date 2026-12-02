@@ -1,14 +1,48 @@
-"""All-or-nothing directories (criteria 6 and 7): publishing, removal, temporary-directory cleanup and its failures."""
+"""All-or-nothing directories (criteria 6 and 7): publishing, removal, temporary-directory cleanup and its failures, the
+sweep of what a killed process left, and a target another process publishes first."""
 
 import logging
 import os
 import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from helpers import LoadExample, another_process_publishes, run_pipeline, stored_digest, task_keys
 
+from dare import atomic
 from dare.atomic import publish_directory, remove_directory, temp_directory, write_json
 from dare.errors import TargetError
+
+CHILD_WAIT_S = 30  # the bound on every wait for a child process
+CHILD_SLEEP_S = 60  # a child that the test kills sleeps at most this long
+POLL_S = 0.05
+TARGET_NAME = "key[0]"  # glob characters: a sweep pattern that did not escape the name would miss its siblings
+KILLED_BUILD = """
+import os
+import time
+from pathlib import Path
+
+from dare.atomic import publish_directory
+
+
+def build(directory):
+    (directory / "data.parquet").mkdir()
+    (directory / "data.parquet" / "part-000000.parquet").write_bytes(b"placeholder")
+    marker = Path({marker!r})
+    pending = marker.with_name(marker.name + ".tmp")
+    pending.write_text(str(os.getpid()))
+    os.replace(pending, marker)
+    time.sleep({sleep})
+
+
+publish_directory(Path({target!r}), build)
+"""
 
 
 class BuildFailure(Exception):
@@ -55,7 +89,9 @@ def test_existing_target_is_refused(tmp_path: Path) -> None:
     assert siblings(target) == ["key"]
 
 
-def test_stale_temporary_directory_is_swept(tmp_path: Path) -> None:
+def test_stale_temporary_directory_is_swept(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A leftover named with this process's own id: its process runs, so `temp_directory` clears it, not the sweep."""
+    caplog.set_level(logging.INFO, logger="dare.atomic")
     target = tmp_path / "key"
     stale = tmp_path / f"key.tmp-{os.getpid()}"
     stale.mkdir()
@@ -63,6 +99,170 @@ def test_stale_temporary_directory_is_swept(tmp_path: Path) -> None:
     publish_directory(target, fill)
     assert siblings(target) == ["key"]
     assert not (target / "leftover").exists()
+    assert swept(caplog) == []
+
+
+def swept(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The sweep's INFO records: one per leftover removed."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "dare.atomic" and record.levelno == logging.INFO
+    ]
+
+
+@contextmanager
+def python_child(code: str) -> Iterator[subprocess.Popen[bytes]]:
+    """A child interpreter running `code`; on exit it is killed (a no-op once it has ended) and reaped, bounded."""
+    child = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        yield child
+    finally:
+        child.kill()
+        child.wait(timeout=CHILD_WAIT_S)
+
+
+@pytest.fixture
+def sibling_pids() -> Iterator[tuple[int, int]]:
+    """The id of a finished child, its `Popen` held to the end of the test so Windows cannot reuse the id, and the id
+    of a live sleeping child."""
+    with python_child("pass") as finished, python_child(f"import time; time.sleep({CHILD_SLEEP_S})") as live:
+        finished.wait(timeout=CHILD_WAIT_S)
+        yield finished.pid, live.pid
+
+
+def leftover(tmp_path: Path, case: str, suffix: str) -> tuple[Path, Path]:
+    """A target named `TARGET_NAME` in a folder of its own, and beside it a directory `<target>.tmp-<suffix>` holding a
+    file."""
+    target = tmp_path / case / TARGET_NAME
+    stale = target.with_name(f"{TARGET_NAME}.tmp-{suffix}")
+    stale.mkdir(parents=True)
+    (stale / "part").write_bytes(b"x")
+    return target, stale
+
+
+def test_a_dead_process_leftover_is_swept_before_a_build_and_a_removal(
+    tmp_path: Path, sibling_pids: tuple[int, int], caplog: pytest.LogCaptureFixture
+) -> None:
+    finished, _ = sibling_pids
+    caplog.set_level(logging.INFO, logger="dare.atomic")
+    target, stale = leftover(tmp_path, "publish", str(finished))
+    assert publish_directory(target, fill) == "built"
+    assert siblings(target) == [TARGET_NAME]
+    assert swept(caplog) == [f"removed {stale}: left by process {finished}, which no longer runs"]
+
+    caplog.clear()
+    target, stale = leftover(tmp_path, "remove", str(finished))
+    target.mkdir()
+    fill(target)
+    remove_directory(target)
+    assert list(target.parent.iterdir()) == []
+    assert swept(caplog) == [f"removed {stale}: left by process {finished}, which no longer runs"]
+
+
+def test_every_other_sibling_is_kept(
+    tmp_path: Path, sibling_pids: tuple[int, int], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Kept, each beside its own target: a live process's directory; the suffixes `old`, `0`, a leading zero and
+    2147483648 (above the largest id asked about, 2**31 - 1), none a canonical process id; a file named with a dead
+    process's id."""
+    finished, live = sibling_pids
+    caplog.set_level(logging.INFO, logger="dare.atomic")
+    kept = []
+    for case, suffix in enumerate((str(live), "old", "0", f"0{finished}", "2147483648")):
+        target, stale = leftover(tmp_path, str(case), suffix)
+        publish_directory(target, fill)
+        kept.append(stale)
+    target = tmp_path / "file" / TARGET_NAME
+    target.parent.mkdir()
+    file = target.with_name(f"{TARGET_NAME}.tmp-{finished}")
+    file.write_bytes(b"x")
+    publish_directory(target, fill)
+    assert all(path.exists() for path in [*kept, file])
+    assert swept(caplog) == []
+
+
+def test_a_killed_build_leaves_its_sibling_and_the_next_run_sweeps_it(
+    repo_root: Path, load_example: LoadExample, tmp_path: Path
+) -> None:
+    """A child killed hard while it builds Reading's target leaves no target and exactly its `<key>.tmp-<pid>`; the next
+    run sweeps it and stores what an uninterrupted run stores. The child reports its own id: on Windows the venv's
+    `python.exe` is a launcher whose `Popen.pid` is not the interpreter's."""
+    out = tmp_path / "out"
+    reading_key, _ = task_keys(load_example("hdf5"))
+    target = out / "reading" / reading_key
+    marker = tmp_path / "pid"
+    with python_child(KILLED_BUILD.format(marker=str(marker), sleep=CHILD_SLEEP_S, target=str(target))) as child:
+        deadline = time.monotonic() + CHILD_WAIT_S
+        while not marker.exists():
+            assert child.poll() is None, f"the child ended with code {child.returncode} before reporting its id"
+            assert time.monotonic() < deadline, f"no id from the child within {CHILD_WAIT_S} s"
+            time.sleep(POLL_S)
+        pid = int(marker.read_text())
+        os.kill(pid, signal.SIGTERM)
+        child.wait(timeout=CHILD_WAIT_S)
+    assert not target.exists()
+    assert [path.name for path in target.parent.iterdir()] == [f"{reading_key}.tmp-{pid}"]
+    assert run_pipeline(repo_root, out) == 0
+    assert [path.name for path in target.parent.iterdir()] == [reading_key]
+    assert run_pipeline(repo_root, tmp_path / "fresh") == 0
+    assert stored_digest(target) == stored_digest(tmp_path / "fresh" / "reading" / reading_key)
+
+
+@pytest.mark.parametrize(("answer", "alive"), [(ProcessLookupError, False), (PermissionError, True), (None, True)])
+def test_posix_liveness_reads_the_answer_of_kill(
+    answer: type[OSError] | None, alive: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The POSIX branch on any platform, `os.kill` faked: no such process is dead, a refused signal is another user's
+    live process, no exception a live one."""
+    pid = 4242
+
+    def kill(target: int, number: int) -> None:
+        assert (target, number) == (pid, 0)
+        if answer is not None:
+            raise answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "linux")
+        patch.setattr("dare.atomic.os.kill", kill)
+        found = atomic._process_alive(pid)
+    assert found is alive
+
+
+def test_a_failed_exit_code_query_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows only: a failed `GetExitCodeProcess` raises the `ctypes.WinError`, never a liveness answer."""
+    if sys.platform != "win32":
+        pytest.skip("the Win32 process check runs on Windows only")
+    monkeypatch.setattr(atomic.kernel32, "GetExitCodeProcess", lambda handle, code: 0)
+    with pytest.raises(OSError):
+        atomic._process_alive(os.getpid())
+
+
+def test_a_target_another_process_publishes_meanwhile_is_a_target_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "key"
+    another_process_publishes(monkeypatch, target)
+    with pytest.raises(TargetError, match="already exists") as caught:
+        publish_directory(target, fill)
+    assert isinstance(caught.value.__cause__, OSError)
+    assert siblings(target) == ["key"]
+
+
+def test_a_failed_publish_without_a_target_propagates_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "key"
+    error = PermissionError(13, "a file is held open")
+
+    def refuse(source: Path, destination: Path) -> None:
+        raise error
+
+    monkeypatch.setattr("dare.atomic.os.replace", refuse)
+    with pytest.raises(PermissionError) as caught:
+        publish_directory(target, fill)
+    assert caught.value is error
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_cleanup_failure_keeps_the_original_exception_with_a_note(

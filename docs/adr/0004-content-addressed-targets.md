@@ -15,8 +15,10 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
 - Reading's key hashes the dataset and reading sections and an input fingerprint: every resolved file's absolute path,
   size and modification time. Preprocessing's key hashes Reading's key and its own section. Outputs and logging
   settings are outside every key.
-- Every target is built in a temporary sibling and published by one `os.replace` (`src/dare/atomic.py`); a failed
-  build leaves no target and no temporary directory.
+- Every target is built in a temporary sibling and published by one `os.replace` (`src/dare/atomic.py`): an exception
+  leaves neither the target nor the temporary directory; a killed process leaves `<target>.tmp-<pid>`, which the next
+  build or removal of that target removes once no process with that id runs; a leftover that cannot be removed fails
+  that build with the OS error naming it.
 - The intermediate between the tasks is a directory of Zstandard-compressed Parquet part files of at most 256 row
   groups, one row group per batch, read back through the registered `parquet` reader. One module names it
   (`src/dare/storage.py`).
@@ -27,10 +29,15 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
 
 ## Consequences
 
-- Changing a preprocessing rule reruns Preprocessing only; an identical rerun runs nothing; a changed input or setting
-  never reads a stale output.
+- Changing a preprocessing rule reruns Preprocessing only; an identical rerun runs nothing; a change of an input's
+  path, size or modification time, or of a setting, never reads a stale output. An edit that keeps an input's size and
+  modification time keeps its key, so its output is reused until `pipeline.py --force`.
 - Every output carries a `manifest.json`: sections and their hashes, inputs with sha256, git commit and dirty flag,
   versions, row counts and timings.
+- One run per outputs root: two runs sharing a root may build the same key at once; the one that publishes second fails
+  with a located `TargetError`, and its summary reports only its own work. Two runs that sweep one leftover at once may
+  also fail with a raw `FileNotFoundError`. The sweep asks this machine's processes only: on an outputs root shared
+  across machines or containers, it may remove a live build's temporary directory.
 - Trade-offs: old keys accumulate on disk until removed by hand. The fingerprint uses absolute paths and modification
   times, so moving the checkout or touching the input recomputes even when the bytes are unchanged; hashing the
   content instead would read every input in full before every run. Keys ignore the code version: after a code change

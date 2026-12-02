@@ -13,10 +13,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from dare.contract import Batch
-from dare.errors import ContractError, Location, TargetError
+from dare.errors import ContractError, Location, ReaderError, TargetError
 from dare.readers import Reader, build_reader
+from dare.readers.base import describe_error
 from dare.readers.columnar import arrow_schema
-from dare.readers.parquet import FILE_SUFFIX, part_files
+from dare.readers.parquet import FILE_SUFFIX
 from dare.schema import Column, DatasetSection
 
 DATA_DIR = "data.parquet"
@@ -24,6 +25,7 @@ INTERMEDIATE_READER = "parquet"
 COMPRESSION = "zstd"
 PART_ROW_GROUPS = 256  # a writer keeps about 9.5 KiB of metadata per row group until the file closes (measured)
 PART_DIGITS = 6  # zero-padded part numbers sort in write order below 10**PART_DIGITS parts
+CHECK_BATCH_ROWS = 1  # the schema check's reader only resolves the parts; it reads no row
 
 
 def write_intermediate(batches: Iterable[Batch], directory: Path, columns: tuple[Column, ...]) -> int:
@@ -59,26 +61,31 @@ def write_parts(batches: Iterable[pa.RecordBatch], directory: Path, schema: pa.S
         index += 1
 
 
-def open_intermediate(directory: Path, columns: tuple[Column, ...], batch_rows: int) -> Reader:
-    """The reader of the intermediate stored in `directory`."""
-    dataset = DatasetSection(reader=INTERMEDIATE_READER, source=str(directory / DATA_DIR), columns=columns)
-    return build_reader(dataset, batch_rows)
-
-
 def check_schema(directory: Path, columns: tuple[Column, ...]) -> None:
-    """Every part of the intermediate in `directory` stores exactly the contract's schema: metadata reads, one footer
-    at a time, before any row."""
+    """Every part the intermediate's reader resolves in `directory` stores exactly the contract's schema: metadata
+    reads, one footer at a time, before any row. No part is that reader's located `ReaderError`; a footer the library
+    cannot read is a `ReaderError` naming its part."""
     expected = arrow_schema(columns)
-    for path in sorted(part_files(directory / DATA_DIR)):
-        found = pq.read_schema(path)
+    reader = open_intermediate(directory, columns, CHECK_BATCH_ROWS)
+    for path in reader.resolve():
+        location = Location(str(path), 0, 0)
+        try:
+            found = pq.read_schema(path)
+        except reader.LIBRARY_ERRORS as exc:
+            raise ReaderError(location, describe_error(exc)) from exc
         if found.equals(expected):
             continue
-        location = Location(str(path), 0, 0)
         if found.names != expected.names:
             raise ContractError(location, f"stored columns {found.names}, expected {expected.names}")
         for stored, field in zip(found, expected, strict=True):
             if not stored.equals(field):
                 raise ContractError(location.at(field.name), f"stored {_describe(stored)}, expected {_describe(field)}")
+
+
+def open_intermediate(directory: Path, columns: tuple[Column, ...], batch_rows: int) -> Reader:
+    """The reader of the intermediate stored in `directory`."""
+    dataset = DatasetSection(reader=INTERMEDIATE_READER, source=str(directory / DATA_DIR), columns=columns)
+    return build_reader(dataset, batch_rows)
 
 
 def _part(directory: Path, index: int) -> Path:

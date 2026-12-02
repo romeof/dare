@@ -5,7 +5,8 @@
 
 Without `--outputs`: the data contract with units, the files the configured reader resolves, the first rows and the
 row count streamed through the reader. With `--outputs`: the Preprocessing report of the run this configuration
-describes and the first rows of its output; a run not executed yet is an error naming the missing directory.
+describes and the first rows of its output; a run not executed yet, or an output folder without its report, is an error
+naming the missing path.
 """
 
 import argparse
@@ -48,12 +49,17 @@ def describe_input(workflow: Workflow, rows: int) -> list[str]:
 
 
 def describe_outputs(workflow: Workflow, rows: int) -> list[str]:
-    reading_key = keys.reading_key(workflow.dataset, workflow.reading)
+    reading_key = keys.reading_key(
+        workflow.dataset, workflow.reading, keys.input_fingerprint(workflow.dataset, workflow.reading)
+    )
     key = keys.preprocessing_key(reading_key, workflow.preprocessing)
     directory = keys.target_dir(Path(workflow.outputs.root), TASK_PREPROCESSING, key)
     if not directory.is_dir():
         raise TargetError(f"no output at {directory}: run pipeline.py with this configuration first")
-    report = json.loads((directory / REPORT_FILE).read_text(encoding="utf-8"))
+    report_file = directory / REPORT_FILE
+    if not report_file.is_file():
+        raise TargetError(f"no report at {report_file}: the folder is not a Preprocessing output")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
     lines = [f"Preprocessing output: {directory}", "Report:"]
     lines.extend(f"  {name}: {json.dumps(value, sort_keys=True)}" for name, value in sorted(report.items()))
     reader = storage.open_intermediate(directory, workflow.dataset.columns, workflow.preprocessing.batch_rows)

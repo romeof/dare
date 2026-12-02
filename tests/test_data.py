@@ -2,6 +2,7 @@
 generator's all-or-nothing writes."""
 
 import hashlib
+import logging
 import os
 import sys
 from pathlib import Path
@@ -86,15 +87,64 @@ def path_needles(paths: list[str]) -> set[bytes]:
     }
 
 
-def test_formats_subset_leaves_the_checksums_untouched(tmp_path: Path) -> None:
+def test_formats_subset_removes_the_checksums(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A run that writes no `SHA256SUMS` removes an existing one, which would no longer describe the folder."""
+    caplog.set_level(logging.INFO, logger="generate")
     generate.generate(tmp_path, 1, generate.FORMATS)
-    before = (tmp_path / generate.SUMS_FILE).stat()
-    content = (tmp_path / generate.SUMS_FILE).read_bytes()
     generate.generate(tmp_path, 1, ["csv", "npy"])
-    after = (tmp_path / generate.SUMS_FILE).stat()
-    assert (tmp_path / generate.SUMS_FILE).read_bytes() == content
-    assert after.st_mtime_ns == before.st_mtime_ns
-    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([*generate.FILES.values(), generate.SUMS_FILE])
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(generate.FILES.values())
+    assert [record.getMessage() for record in caplog.records if record.name == "generate"] == [
+        "removed SHA256SUMS: only a full scale-1 run writes it anew, last"
+    ]
+
+
+class MoveFailure(Exception):
+    pass
+
+
+def test_the_checksums_go_before_the_first_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / generate.SUMS_FILE).write_text("stale\n", encoding="utf-8")
+
+    def refuse(source: Path, target: Path) -> None:
+        raise MoveFailure(target)
+
+    monkeypatch.setattr(generate, "_move", refuse)
+    with pytest.raises(MoveFailure):
+        generate.generate(tmp_path, 1, ["csv"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_files_are_moved_into_place_one_by_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second full run, under another seed, failing at its second move: the first file is renewed, every other file
+    is as before, and no checksum file describes the mix."""
+    generate.generate(tmp_path, 1, generate.FORMATS)
+    before = files(tmp_path)
+    move = generate._move
+    targets: list[Path] = []
+
+    def second_fails(source: Path, target: Path) -> None:
+        targets.append(target)
+        if len(targets) == 2:
+            raise MoveFailure(target)
+        move(source, target)
+
+    monkeypatch.setattr(generate, "_move", second_fails)
+    with pytest.raises(MoveFailure):
+        generate.generate(tmp_path, 1, generate.FORMATS, seed=generate.SEED + 1)
+    after = files(tmp_path)
+    first = generate.FILES[generate.FORMATS[0]]
+    assert sorted(after) == sorted(name for name in before if name != generate.SUMS_FILE)
+    assert after[first] != before[first]
+    assert {name: data for name, data in after.items() if name != first} == {
+        name: data for name, data in before.items() if name not in (first, generate.SUMS_FILE)
+    }
+
+
+def files(directory: Path) -> dict[str, bytes]:
+    """Every file under `directory`, by its POSIX path relative to it, with its bytes."""
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes() for path in directory.rglob("*") if path.is_file()
+    }
 
 
 def test_large_parquet_output_is_a_directory_of_part_files(

@@ -27,7 +27,9 @@ PRODUCER_POLL_S = 0.1
 
 TEMP_SUFFIX = ".tmp-"
 
-GIT_NOT_A_REPOSITORY = 128
+GIT_NOT_A_REPOSITORY = 128  # git's fatal error: no repository, or one git refuses
+GIT_NO_SUCH_REVISION = 1  # `rev-parse --verify --quiet HEAD` in a repository without a commit
+GIT_TIMEOUT_S = 60
 
 SET_SOURCE = "--set"
 MERGED_SOURCE = "merged config"

@@ -4,13 +4,14 @@
 
 A reader receives an opaque `source` string, its own options, the contract columns and the batch size. It answers two
 questions: which files does the source name (`_find`), and what are its stored units (`_iter_raw`). The base class
-`Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files and
-reports a missing source; it converts each unit, validates it against the contract and numbers it, so every error
-carries `source=… batch=k rows=a-b column=c`; and it wraps the exception classes the reader's library raises on a
-corrupt or foreign file (`LIBRARY_ERRORS`), keeping the original as the cause. Nothing in the contract assumes a file
-suffix, a single file, hierarchical keys, tree branches or a flat table: the NPY reader reads a directory of files, the
-Parquet reader a file or a directory of part files, the HDF5 reader a group of datasets, the ROOT reader the branches
-of a tree.
+`Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files in
+natural name order and reports a missing source; it converts each unit, validates it against the contract and numbers
+it, so every error carries `source=… batch=k rows=a-b column=c`; and it wraps the exception classes the reader's
+library raises on a corrupt or foreign file (`LIBRARY_ERRORS`), keeping the original as the cause. A reader that reads
+its files one after another calls `_begin_file(path)` before opening each, so an error names that file (the Parquet
+reader does, for a part directory). Nothing in the contract assumes a file suffix, a single file, hierarchical keys,
+tree branches or a flat table: the NPY reader reads a directory of files, the Parquet reader a file or a directory of
+part files, the HDF5 reader a group of datasets, the ROOT reader the branches of a tree.
 
 ## Walkthrough
 
@@ -63,7 +64,8 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
            return arrays
    ```
 
-2. Register it: add one line to `src/dare/readers/__init__.py`:
+2. Register it: add one line to `src/dare/readers/__init__.py`, in alphabetical order (between `jsonl` and `npy` for
+   logfmt); ruff's import sorting, run in CI, enforces it:
 
    ```python
    from dare.readers import logfmt as logfmt
@@ -101,11 +103,12 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
        assert json.loads(report.read_text())["rows_out"] == 1992
    ```
 
-4. Run it, then the whole suite:
+4. Run it, then the whole suite and the lint:
 
    ```
    uv run pytest tests/test_logfmt.py -q
    uv run pytest -q
+   uv run ruff check .
    ```
 
 The workflow, the data contract and Preprocessing are unchanged: `pipeline.py` reads the new format through its

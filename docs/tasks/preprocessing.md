@@ -11,8 +11,8 @@ Clean Reading's output with configurable rules (missing values, ranges, ordering
 - `data.parquet/`: the surviving rows, contract columns in contract order, one row group per batch, in part files of
   at most 256 row groups, as Reading writes them.
 - `report.json` (keys sorted): `rows_in`, `rows_out`; `drops`, one entry per dropping rule (zero counts included);
-  `fills`, one entry per filled column; `first_rows`, for every rule that dropped or filled a row, its first ten global
-  input row indices.
+  `fills`, one entry per fill rule's column (zero counts included); a keep rule adds no entry; `first_rows`, for every
+  rule that dropped or filled a row, its first ten global input row indices.
 - `manifest.json`: as for Reading, with the `preprocessing` section and Reading's key as upstream key.
 
 The key hashes Reading's key and the `preprocessing` section, so a changed rule reruns Preprocessing only.
@@ -30,32 +30,49 @@ Rules apply family by family, in configuration order within a family (`src/dare/
    never compared.
 
 Rule interplay: each rule sees only the rows that survived every earlier rule. A row is attributed to the first rule
-that drops it; a fill acts and counts only on surviving rows; later rules see the filled value; and a row dropped by any
-rule never raises a key's running maximum. One int64 maximum per key carries across batches, so the output is identical
-for any batch size.
+that drops it; a fill acts and counts only on surviving rows; later rules see the filled value. A row an ordering rule
+drops never raises that rule's maximum, and rows dropped by earlier rules never reach it; with several ordering rules,
+each keeps its maximum over the rows that survived the rules before it. One int64 maximum per key carries across
+batches, so the output is identical for any batch size.
 
-Before the first row, the stored schema of every part of the input is compared with the contract (metadata only). Code:
+Before the first row, the stored schema of every part of the input is compared with the contract (metadata only); an
+input target without its manifest or parts fails as a located error. Code:
 `src/dare/stages.py` (`run_preprocessing`), wired as a Luigi task in `src/dare/tasks.py`.
 
 ## Data Conditions
 
 - The input is Reading's output for the same dataset and reading sections.
-- Missing-value rules apply to nullable float columns, range rules to int and float columns, ordering rules to a key
-  column of an int dtype and a time column of dtype int64; the configuration is refused otherwise.
+- Refused at startup, each as a located configuration error:
+  - a rule naming an unknown column, or a second rule of one family on one column (on one key, for ordering);
+  - a missing-value rule on a column that is not a nullable float column; `fill` without a value, or with a value not
+    finite in the column dtype; a value on `drop` or `keep`;
+  - a range rule on a column that is neither int nor float; a NaN bound; a min above its max; on an int column, a float
+    bound or one outside the dtype's range; on a float column, a finite bound beyond the dtype's range;
+  - an ordering rule whose key is not an int column of role key, or whose time is not an int64 column of role time.
 - Range bounds are compared in the column's dtype. On an int column they must be ints inside the dtype's range, so
   comparisons are exact; on a float32 column a bound is rounded to float32 first, so `max: 0.1` keeps a stored float32
-  0.1, although that value lies slightly above the decimal 0.1.
+  0.1, although that value lies slightly above the decimal 0.1. On a float column, a finite bound beyond the dtype's
+  range is refused, and `.inf` or `-.inf` leaves a side open, so a stored infinity passes only an open side.
 - The ordering rule sorts each batch's surviving rows by key once and then loops over the keys present in the batch:
   the cost is negligible for a few keys and grows with the number of distinct keys per batch (millions of keys per
   batch would spend most of their time in that loop).
 
 ## Parameters
 
-| Parameter | Meaning |
-|---|---|
-| `preprocessing.batch_rows` | rows per batch and per output row group |
-| `preprocessing.prefetch_batches` | batches read ahead by a producer thread; 0 reads in the calling thread |
-| `preprocessing.missing[i].column`, `.action`, `.value` | a missing-value rule; `value` only with `action: fill` |
-| `preprocessing.range[i].column`, `.min`, `.max` | a range rule |
-| `preprocessing.ordering[i].key`, `.time` | an ordering rule |
-| `outputs.root` | the directory holding every task output |
+Every key is validated at startup; an unknown key is refused.
+
+| Parameter | Meaning | Type | Default | Allowed |
+|---|---|---|---|---|
+| `preprocessing.batch_rows` | rows per batch and per output row group | int | required | above 0 |
+| `preprocessing.prefetch_batches` | batches read ahead by a producer thread; 0 reads in the calling thread | int | required | 0 or more |
+| `preprocessing.missing[i].column` | a missing-value rule's column | string | required | a nullable float column |
+| `preprocessing.missing[i].action` | what the rule does with a NaN | string | required | `drop`, `fill`, `keep` |
+| `preprocessing.missing[i].value` | the fill value, cast to the column dtype | int or float | none | required with `fill` only; finite in the column dtype |
+| `preprocessing.range[i].column` | a range rule's column | string | required | an int or float column |
+| `preprocessing.range[i].min`, `.max` | the inclusive bounds | int or float | required | min ≤ max, no NaN; an int column: ints within its dtype; a float column: within its dtype, or `.inf`, `-.inf` |
+| `preprocessing.ordering[i].key` | an ordering rule's key column | string | required | an int column of role key |
+| `preprocessing.ordering[i].time` | its time column | string | required | an int64 column of role time |
+| `outputs.root` | the directory holding every task output | string | required | a path |
+
+Each rule family (`missing`, `range`, `ordering`) is a list, empty by default, with at most one rule per column (per
+key, for `ordering`).

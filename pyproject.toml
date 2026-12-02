@@ -28,6 +28,10 @@ dev = [
 requires = ["uv_build>=0.13.10,<0.14"]
 build-backend = "uv_build"
 
+[tool.uv]
+# luigi caps python-daemon below 2.2.0 on Windows only (2.1.2, from 2016); elsewhere the lock takes a current release.
+constraint-dependencies = ["python-daemon>=3; sys_platform != 'win32'"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"
@@ -41,8 +45,8 @@ strict = true
 plugins = ["pydantic.mypy"]
 files = ["src", "tests", "scripts", "pipeline.py"]
 # luigi ships partial types (py.typed, but untyped functions such as build, LocalTarget and Task.complete): calls into
-# luigi alone are exempt from disallow_untyped_calls.
-untyped_calls_exclude = ["luigi"]
+# luigi alone are exempt from disallow_untyped_calls, including luigi's methods reached through DARE's task base.
+untyped_calls_exclude = ["luigi", "dare.tasks.DareTask"]
 
 # Format libraries that ship no type information (no py.typed): their values are Any, typed where they cross into
 # DARE's own code (the readers' annotations).

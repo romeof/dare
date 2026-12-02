@@ -1,13 +1,15 @@
-"""Provenance: the git state of the code's repository or null, package versions, and the manifest round trip."""
+"""Provenance: the git state of the code's repository or null, its bounded git calls, package versions, and the
+manifest round trip."""
 
 import importlib.metadata
 import re
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from dare import provenance
+from dare import errors, provenance
 from dare.provenance import build_manifest, git_state, package_versions, read_manifest, start_clock, write_manifest
 from dare.schema import OutputsSection
 
@@ -49,6 +51,43 @@ def test_repository_gives_its_commit_and_dirty_flag(tmp_path: Path) -> None:
     assert state["dirty"] is False
     (repo / "code.txt").write_text("v2\n", encoding="utf-8")
     assert git_state(repo) == {"commit": state["commit"], "dirty": True}
+
+
+@pytest.mark.usefixtures("isolated_git")
+def test_repository_without_a_commit_gives_a_null_commit(tmp_path: Path) -> None:
+    """In its own folder: `isolated_git` writes `tmp_path / "gitconfig"`, which a repository at `tmp_path` would list
+    as untracked."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, capture_output=True)
+    assert git_state(repo) == {"commit": None, "dirty": False}
+    (repo / "code.txt").write_text("v1\n", encoding="utf-8")
+    assert git_state(repo) == {"commit": None, "dirty": True}
+
+
+def test_git_without_an_answer_in_time_is_a_located_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def no_answer(command: list[str], **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr("dare.provenance.subprocess.run", no_answer)
+    with pytest.raises(errors.ProvenanceError) as caught:
+        git_state(tmp_path)
+    assert str(caught.value).startswith(f"{tmp_path}: git did not answer within 60 s: git rev-parse")
+
+
+def test_git_output_that_is_not_utf8_is_read_with_replacements(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Under `core.quotePath=false`, `status --porcelain` prints a path in its own bytes, which need not be UTF-8: the
+    byte is replaced, and the dirty flag still reads the output."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    answers = {"rev-parse": f"{commit}\n".encode(), "status": b"?? caf\xe9.txt\n"}
+
+    def answer(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[None]:
+        kwargs["stdout"].write(answers[command[3]])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dare.provenance.shutil.which", lambda name: "git")
+    monkeypatch.setattr("dare.provenance.subprocess.run", answer)
+    assert git_state(tmp_path) == {"commit": commit, "dirty": True}
 
 
 def test_versions_name_the_package_and_its_runtime_dependencies() -> None:

@@ -15,7 +15,7 @@ value), nullable flag and unit, validated by Pydantic (`src/dare/schema.py`). `v
 dtype equality, and no NaN in a non-nullable float column. Each violation raises `ContractError` with a located message
 (`source=… batch=k rows=a-b column=c: …`). Text formats parse straight into the declared types; a binary file storing
 another type is an error, never a silent cast. Preprocessing checks the stored schema of its input once, from metadata,
-before reading any row.
+before reading any row; an input target without its manifest or parts fails as a located error.
 
 ## Consequences
 

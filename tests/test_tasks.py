@@ -7,13 +7,15 @@ import shutil
 from pathlib import Path
 
 import luigi
+import numpy as np
+import numpy.lib.format
 import pytest
-from helpers import LoadExample
+from helpers import LoadExample, ReadAll, task_keys
 
 import pipeline
-from dare.keys import preprocessing_key, reading_key
 from dare.provenance import read_manifest
 from dare.schema import DatasetSection, PreprocessingSection, RangeRule, Workflow
+from dare.storage import open_intermediate
 from dare.tasks import Preprocessing, Reading, SectionParameter, root_task
 
 
@@ -84,16 +86,51 @@ def test_input_size_and_mtime_change_both_keys(workflow: Workflow) -> None:
     """A later modification time (one second: file systems store times coarser than 1 ns), then a larger file with
     the original modification time, each give new keys."""
     source = Path(workflow.dataset.source)
-    keys = [reading_key(workflow.dataset, workflow.reading)]
+    keys = [task_keys(workflow)]
     stat = source.stat()
     os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
-    keys.append(reading_key(workflow.dataset, workflow.reading))
+    keys.append(task_keys(workflow))
     with source.open("ab") as file:
         file.write(b"\0")
     os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    keys.append(reading_key(workflow.dataset, workflow.reading))
-    assert len(set(keys)) == 3
-    assert len({preprocessing_key(key, workflow.preprocessing) for key in keys}) == 3
+    keys.append(task_keys(workflow))
+    assert len({reading for reading, _ in keys}) == 3
+    assert len({preprocessing for _, preprocessing in keys}) == 3
+
+
+def test_an_edit_keeping_size_and_modification_time_reuses_the_output(
+    load_example: LoadExample, read_all: ReadAll, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The key fingerprints each input's path, size and modification time, not its bytes (B-4): row 0 of a copied NPY
+    input rewritten in place, its modification time restored, keeps the key; the rerun skips both tasks, and the stored
+    value stays the old one."""
+    source = tmp_path / "sensors_npy"
+    shutil.copytree("data/example/sensors_npy", source)
+    out = tmp_path / "out"
+    sets = [f"dataset.source={source.as_posix()}", f"outputs.root={out.as_posix()}"]
+    workflow = load_example("npy", *sets)
+    configs = Path("configs").resolve()
+    args = ["--config", str(configs / "workflow.yaml"), "--overlay", str(configs / "formats" / "npy.yaml")]
+    args += [argument for item in sets for argument in ("--set", item)]
+    assert pipeline.main(args) == 0
+    reading_key, _ = task_keys(workflow)
+    temperature = source / "temperature.npy"
+    stat = temperature.stat()
+    with temperature.open("r+b") as file:
+        numpy.lib.format.read_magic(file)
+        _, _, dtype = numpy.lib.format.read_array_header_1_0(file)
+        first = np.frombuffer(file.read(dtype.itemsize), dtype)[0]
+        file.seek(-dtype.itemsize, os.SEEK_CUR)
+        file.write(np.array([first + 1], dtype).tobytes())
+    os.utime(temperature, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert task_keys(workflow)[0] == reading_key
+    caplog.clear()
+    assert pipeline.main(args) == 0
+    lines = [record.getMessage() for record in caplog.records if record.name == "pipeline"]
+    assert [" ".join(line.split()[:2]) for line in lines] == ["Reading skipped:", "Preprocessing skipped:"]
+    stored = read_all(open_intermediate(out / "reading" / reading_key, workflow.dataset.columns, 100))
+    assert stored["temperature"][0] == first
+    assert np.load(temperature)[0] == first + 1
 
 
 def test_rebuild_in_process_after_the_input_changes_uses_a_new_key(workflow: Workflow) -> None:

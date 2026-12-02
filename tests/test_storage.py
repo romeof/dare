@@ -1,5 +1,5 @@
 """The intermediate store: a row group per batch in part files of bounded size, a part even with no batch, bool round
-trip, a located schema check of every part."""
+trip, a located schema check of every part, and a damaged part named by its error."""
 
 from pathlib import Path
 
@@ -11,7 +11,7 @@ from helpers import ReadAll, assert_same_arrays
 
 from dare import storage
 from dare.contract import Batch
-from dare.errors import ContractError, TargetError
+from dare.errors import ContractError, ReaderError, TargetError
 from dare.schema import Column, Dtype, Role
 from dare.storage import DATA_DIR, PART_ROW_GROUPS, check_schema, open_intermediate, write_intermediate
 
@@ -106,6 +106,46 @@ def test_every_part_is_checked(tmp_path: Path) -> None:
     pq.write_table(pa.table({"time_ns": [0], "flag": [True], "level": level}), last)
     with pytest.raises(ContractError, match=r"part-000001\.parquet batch=0 rows=0-\? column=level: stored double"):
         check_schema(tmp_path, COLUMNS)
+
+
+def middle_of_three_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """`part-000001.parquet` of an intermediate of three one-row parts."""
+    monkeypatch.setattr(storage, "PART_ROW_GROUPS", 1)
+    write_intermediate([batch(start, 1) for start in range(3)], tmp_path, COLUMNS)
+    return parts(tmp_path)[1]
+
+
+def complement(path: Path, offset: int) -> None:
+    """The four bytes at `offset` each replaced by its complement, as the audit's corruption probe did."""
+    with path.open("r+b") as handle:
+        handle.seek(offset)
+        original = handle.read(4)
+        handle.seek(offset)
+        handle.write(bytes(255 - byte for byte in original))
+
+
+def test_a_damaged_data_page_names_its_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last four bytes of the `level` column chunk of the part's first row group: inside its data page."""
+    part = middle_of_three_parts(tmp_path, monkeypatch)
+    with pq.ParquetFile(part) as file:
+        chunk = file.metadata.row_group(0).column(2)
+    start = chunk.dictionary_page_offset if chunk.has_dictionary_page else chunk.data_page_offset
+    complement(part, start + chunk.total_compressed_size - 4)
+    reader = open_intermediate(tmp_path, COLUMNS, 4)
+    with pytest.raises(ReaderError) as caught:
+        list(reader.batches())
+    assert caught.value.location.source == str(part)
+    assert isinstance(caught.value.__cause__, reader.LIBRARY_ERRORS)
+
+
+def test_a_damaged_footer_names_its_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The footer length before the trailing `PAR1`, complemented to a length beyond the file."""
+    part = middle_of_three_parts(tmp_path, monkeypatch)
+    complement(part, part.stat().st_size - 8)
+    with pytest.raises(ReaderError) as caught:
+        check_schema(tmp_path, COLUMNS)
+    assert caught.value.location.source == str(part)
+    assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
 
 def test_written_fields_are_nullable_so_the_null_check_stays_in_the_reader(tmp_path: Path) -> None:

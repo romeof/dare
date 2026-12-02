@@ -20,14 +20,15 @@ the GIL, and a memory map makes the file's pages count as resident memory. Neith
 - **Defaults from measurement.** `scripts/benchmark.py` runs every cell in a fresh process. Each task's default
   `prefetch_batches` in `configs/workflow.yaml` is the faster of 0 and 2 for that task on the default input at the
   largest scale; a lead under 5 % is a tie, which keeps 0, the simpler. Where single runs fall on both sides of the
-  threshold, the medians of six alternating runs per depth decide. The rule is applied to each task separately, and the
-  format overlays set no stream setting, so the defaults apply to every format; an overlay of one's own may still set
-  `reading.prefetch_batches`.
+  threshold, series of six alternating runs per depth are measured, and the pooled median of every series decides. The
+  rule is applied to each task separately, and the format overlays set no stream setting, so the defaults apply to
+  every format; an overlay of one's own may still set `reading.prefetch_batches`.
 - **No memory map by default.** Arrow IPC and NPY read through plain file reads; `memory_map: true` keeps the mapped
   path, measured beside the default.
-- **Bounded library buffers.** The measurement found three readers whose memory grew with the input, each fixed in its
-  reader: Parquet reads one row group at a time without pre-buffering; HDF5 reads whole chunks with the chunk cache
-  off; the text parsers use 64 KiB blocks, coalesced into units of `batch_rows` rows before conversion.
+- **Bounded library buffers.** The measurement found four readers whose memory grew with the input (Parquet, HDF5, CSV,
+  JSON Lines), each fixed in its reader: Parquet reads one row group at a time without pre-buffering; HDF5 reads whole
+  chunks with the chunk cache off; the two text parsers use 64 KiB blocks, coalesced into units of `batch_rows` rows
+  before conversion.
 - **Bounded file metadata.** A Parquet footer holds the metadata of every row group in its file, about 5 to 10 KiB per
   row group, and one row group is written per batch. The intermediate is therefore a directory of part files of at
   most 256 row groups (`src/dare/storage.py`), and the Parquet reader reads such a directory one file at a time. A run

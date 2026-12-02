@@ -1,12 +1,15 @@
 """`scripts/describe.py` (criterion 17): the input with its contract, units and streamed row count; the outputs of a
 run, and the located error before the run exists."""
 
+import logging
 from pathlib import Path
 
 import describe
 import pytest
+from helpers import LoadExample, task_keys
 
 import pipeline
+from dare.constants import REPORT_FILE
 
 
 def arguments(repo_root: Path, *extra: str) -> list[str]:
@@ -43,3 +46,17 @@ def test_outputs_after_a_run(repo_root: Path, tmp_path: Path, capsys: pytest.Cap
     assert "  rows_out: 1992" in lines
     assert '  fills: {"pressure": 2}' in lines
     assert lines[-1] == "Rows: 1992"
+
+
+def test_outputs_folder_without_its_report_is_one_located_line(
+    repo_root: Path, load_example: LoadExample, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    out = tmp_path / "out"
+    _, preprocessing_key = task_keys(load_example("hdf5"))
+    folder = out / "preprocessing" / preprocessing_key
+    folder.mkdir(parents=True)
+    with pytest.raises(SystemExit) as caught:
+        describe.main(arguments(repo_root, "--set", f"outputs.root={out.as_posix()}", "--outputs"))
+    assert caught.value.code == 1
+    errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+    assert errors == [f"no report at {folder / REPORT_FILE}: the folder is not a Preprocessing output"]

@@ -5,13 +5,15 @@
 
 For each scale the parent generates the inputs under `--data` (the task input, HDF5, always), then runs every cell in
 a fresh child process (this script with `--measure`), which reports its wall time, its rows and its own peak resident
-memory as one JSON line: the peak only grows within a process, so one process per cell is the only exact method.
+memory as one JSON line: the peak only grows within a process, so one process per cell is the only exact method. A
+cell without a result within `CELL_TIMEOUT_S` is stopped, and the run ends naming it.
 Reader cells stream a format through the tasks' own composition (re-batcher, then prefetcher) into a sink that reads
 every value once, as a task would, and counts the rows; task cells run Reading on the HDF5 input and Preprocessing on
 one Reading output. Every cell's rows are checked against the dataset's known counts. Before the timed cells of an
 input, one untimed read warms the file cache, and the prefetch order alternates between inputs. `--batch-rows` sets
 both stages' batch size in every cell: a small one multiplies the batches, so a term growing per batch shows cheaply.
-The Markdown tables go to standard output.
+The Markdown tables go to standard output. One benchmark run per `--data` directory: the inputs and the task targets
+reuse fixed names under it.
 """
 
 import argparse
@@ -31,6 +33,7 @@ import numpy as np
 from dare import logconfig
 from dare.config import load_workflow
 from dare.contract import Batch
+from dare.keys import input_fingerprint
 from dare.readers import build_reader
 from dare.schema import LoggingSection, Workflow
 from dare.stages import run_preprocessing, run_reading
@@ -49,6 +52,7 @@ KEPT_PER_BLOCK = 1992  # rows of a block that survive the shipped rules: the ora
 ROW_BYTES = sum(dtype.itemsize for dtype in generate.COLUMNS.values())  # decoded bytes per row
 TIE = 0.05  # prefetch 2 must be at least 5 % faster than 0 to be the default
 MIB = 1 << 20
+CELL_TIMEOUT_S = 3600  # above the slowest documented cell (622.8 s, docs/performance.md), with room for slower machines
 
 
 @dataclass(frozen=True)
@@ -64,10 +68,14 @@ class Cell:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure wall time and peak memory per reader and per task.")
-    parser.add_argument("--data", type=Path, help="directory for the generated inputs and the task outputs")
-    parser.add_argument("--scales", type=int, nargs="+", default=[1], help="dataset scales (2,000 rows each)")
+    parser.add_argument("--data", type=Path, help="directory for the generated inputs and the task outputs (required)")
+    parser.add_argument(
+        "--scales", type=int, nargs="+", default=[1], help="dataset scales, in 2,000-row blocks (default 1)"
+    )
     parser.add_argument("--formats", nargs="+", choices=generate.FORMATS, default=list(generate.FORMATS))
-    parser.add_argument("--prefetch", type=int, nargs="+", default=[0, 2], help="prefetch depths to compare")
+    parser.add_argument(
+        "--prefetch", type=int, nargs="+", default=[0, 2], help="prefetch depths to compare (default 0 2)"
+    )
     parser.add_argument("--batch-rows", type=int, help="rows per batch of both stages (default: the workflow's)")
     parser.add_argument("--measure", choices=KINDS, help=argparse.SUPPRESS)
     parser.add_argument("--format", choices=generate.FORMATS, help=argparse.SUPPRESS)
@@ -180,10 +188,14 @@ def _child(
     command += [argument for option in options for argument in ("--option", option)]
     command += [] if batch_rows is None else ["--batch-rows", str(batch_rows)]
     try:
-        completed = subprocess.run(command, check=True, capture_output=True, text=True)
+        completed = subprocess.run(command, check=True, capture_output=True, text=True, timeout=CELL_TIMEOUT_S)
     except subprocess.CalledProcessError as exc:
         exc.add_note(f"the cell's standard error:\n{exc.stderr}")
         raise
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(
+            f"{kind} {fmt} {source}, prefetch {depth}: no result within {CELL_TIMEOUT_S} s; the cell was stopped"
+        ) from exc
     result: dict[str, float] = json.loads(completed.stdout)
     return result
 
@@ -205,7 +217,9 @@ def measure(
         with stream(reader.batches(), workflow.reading.batch_rows, depth) as batches:
             rows = sum(_read_values(batch) for batch in batches)
     elif kind == "reading":
-        rows = run_reading(workflow.dataset, workflow.reading, _required(target)).rows_out
+        rows = run_reading(
+            workflow.dataset, workflow.reading, _required(target), input_fingerprint(workflow.dataset, workflow.reading)
+        ).rows_out
     else:
         rows = run_preprocessing(source, workflow.dataset.columns, workflow.preprocessing, _required(target)).rows_out
     wall_s = time.perf_counter() - started

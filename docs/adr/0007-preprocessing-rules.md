@@ -18,9 +18,10 @@ the same result for any batch size. Rules can interact: a row may be missing, ou
    below it is out of order. One maximum per key is carried from batch to batch.
 
 Each rule sees only the rows that survived every earlier rule: a row is attributed to the first rule that drops it, a
-fill acts and counts only on surviving rows, and later rules see the filled value. A row dropped by any rule never
-raises a key's running maximum. `report.json` lists rows in and out, drops per rule, fills per column, and the first
-ten global row indices per rule.
+fill acts and counts only on surviving rows, and later rules see the filled value. A row an ordering rule drops never
+raises that rule's maximum, and rows dropped by earlier rules never reach it; with several ordering rules, each keeps
+its maximum over the rows that survived the rules before it. `report.json` lists rows in and out, drops per rule, fills
+per column, and the first ten global row indices per rule.
 
 ## Consequences
 

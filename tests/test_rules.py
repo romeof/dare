@@ -39,9 +39,11 @@ def batch(times: list[int], keys: list[int] | None = None, temperature: list[flo
     )
 
 
-def run(preprocessing: PreprocessingSection, batches: list[Batch]) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
+def run(
+    preprocessing: PreprocessingSection, batches: list[Batch], columns: tuple[Column, ...] = COLUMNS
+) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
     """Every batch through one rule set; the surviving rows concatenated, and the report."""
-    rules = RuleSet(preprocessing, COLUMNS)
+    rules = RuleSet(preprocessing, columns)
     report = RuleReport(rules)
     kept: list[Batch] = []
     offset = 0
@@ -61,6 +63,18 @@ def test_nan_passes_the_range_rule() -> None:
     assert np.isnan(rows["temperature"]).tolist() == [True]
     assert report["drops"] == {"range.temperature": 1}
     assert report["first_rows"] == {"range.temperature": [1]}
+
+
+def test_stored_infinities_against_finite_and_open_bounds() -> None:
+    """Bounds of +-1e38 drop a stored +inf and -inf; `.inf` bounds keep them."""
+    data = [batch([0, 1, 2], temperature=[np.inf, 20.0, -np.inf])]
+    rows, report = run(section(range=(RangeRule(column="temperature", min=-1e38, max=1e38),)), data)
+    assert rows["temperature"].tolist() == [20.0]
+    assert report["drops"] == {"range.temperature": 2}
+    assert report["first_rows"] == {"range.temperature": [0, 2]}
+    rows, report = run(section(range=(RangeRule(column="temperature", min=-np.inf, max=np.inf),)), data)
+    assert rows["temperature"].tolist() == [np.inf, 20.0, -np.inf]
+    assert report["drops"] == {"range.temperature": 0}
 
 
 def test_int64_bound_beyond_float_precision_is_exact() -> None:
@@ -115,6 +129,33 @@ def test_row_dropped_by_an_earlier_rule_does_not_move_the_maximum() -> None:
     rows, report = run(preprocessing, [batch([0, 1, 5, 2], temperature=[20.0, 20.0, 99.0, 20.0])])
     assert rows["time_ns"].tolist() == [0, 1, 2]
     assert report["drops"] == {"range.temperature": 1, DUPLICATE: 0, OUT_OF_ORDER: 0}
+
+
+def test_two_ordering_rules_each_keep_their_own_maximum() -> None:
+    """Rows (time, k1, k2) = (10, 0, 0), (5, 1, 0), (3, 1, 1), rules on k1 then k2: row 1 is kept by k1, raising k1's
+    maximum for key 1 to 5, then dropped by k2; row 2 is then out of order for k1. Only time 10 survives."""
+    columns = (
+        Column(name="time_ns", dtype=Dtype.INT64, role=Role.TIME),
+        Column(name="k1", dtype=Dtype.INT32, role=Role.KEY),
+        Column(name="k2", dtype=Dtype.INT32, role=Role.KEY),
+    )
+    rules = (OrderingRule(key="k1", time="time_ns"), OrderingRule(key="k2", time="time_ns"))
+    data = Batch(
+        {
+            "time_ns": np.array([10, 5, 3], dtype=np.int64),
+            "k1": np.array([0, 1, 1], dtype=np.int32),
+            "k2": np.array([0, 0, 1], dtype=np.int32),
+        }
+    )
+    rows, report = run(section(ordering=rules), [data], columns)
+    assert rows["time_ns"].tolist() == [10]
+    assert report["drops"] == {
+        "ordering.k1.duplicate": 0,
+        "ordering.k1.out_of_order": 1,
+        "ordering.k2.duplicate": 0,
+        "ordering.k2.out_of_order": 1,
+    }
+    assert report["first_rows"] == {"ordering.k1.out_of_order": [2], "ordering.k2.out_of_order": [1]}
 
 
 def test_first_rows_are_capped_and_global() -> None:

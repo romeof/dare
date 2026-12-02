@@ -8,7 +8,7 @@ flowchart LR
     load --> dag["tasks.root_task"]
     subgraph luigi["Luigi DAG (pipeline.py)"]
         reading["Reading<br/>reader -> contract -> rebatch -> prefetch -> intermediate"]
-        preprocessing["Preprocessing<br/>intermediate -> rebatch -> prefetch -> rules -> output"]
+        preprocessing["Preprocessing<br/>intermediate -> schema check -> rebatch -> prefetch -> rules -> output"]
         reading --> preprocessing
     end
     dag --> luigi
@@ -27,7 +27,7 @@ at most that many batches ahead; with 0 both run in the calling thread.
 |---|---|
 | `pipeline.py` | entry point: configuration, the DAG, the pre-build pass (`--force`), `luigi.build`, the run summary |
 | `src/dare/cli.py` | arguments, startup and the error boundary shared by `pipeline.py` and `scripts/describe.py` |
-| `src/dare/config.py` | YAML loading, overlay merge, `--set`, validation; errors name their source file |
+| `src/dare/config.py` | YAML loading, overlay merge, `--set`, validation; errors name their source (a file, `--set` or the merged config) and, when a key is at fault, its dotted path |
 | `src/dare/schema.py` | Pydantic models of every section, the dtype map, cross-field checks, the content hash |
 | `src/dare/contract.py` | `Batch` and `validate_batch`, the data contract |
 | `src/dare/readers/` | the reader contract (`base.py`), the registry (`registry.py`), the Arrow conversion shared by four readers (`columnar.py`) and one module per format |
@@ -41,7 +41,7 @@ at most that many batches ahead; with 0 both run in the calling thread.
 | `src/dare/tasks.py` | the Luigi tasks: the only module importing luigi |
 | `src/dare/logconfig.py` | one root handler on stderr, text or JSON; Luigi's loggers by name |
 | `src/dare/errors.py`, `src/dare/constants.py` | the exception hierarchy and its locations; named constants |
-| `scripts/generate.py` | the seeded example dataset in every format, written all or nothing |
+| `scripts/generate.py` | the seeded example dataset in every format, written in a temporary folder first, then moved into place file by file |
 | `scripts/describe.py` | inspect inputs or outputs |
 | `scripts/benchmark.py` | wall time and peak memory per reader and per task, one process per cell |
 

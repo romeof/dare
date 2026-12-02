@@ -69,8 +69,12 @@ class ContractError(LocatedError):
 
 
 class StreamError(DareError):
-    """The producer thread of a prefetching stream did not stop."""
+    """A prefetching stream iterated before its `with` block is entered, or whose producer did not stop."""
 
 
 class TargetError(DareError):
     """A task target cannot be published or is missing."""
+
+
+class ProvenanceError(DareError):
+    """The manifest cannot be built."""

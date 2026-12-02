@@ -4,7 +4,8 @@
 calling thread. With `prefetch > 0` one daemon thread produces: a semaphore bounds the batches in flight to `prefetch`,
 a simple queue carries them and one end marker. Every exception the producer meets reaches the consumer as the
 identical object. When the consumer stops, normally or by an exception, the producer stops too and closes the source in
-its own thread; an error is never swallowed and a propagating exception is never replaced.
+its own thread, or a `StreamError` reports a producer that does not stop within `PRODUCER_JOIN_TIMEOUT_S` (30 s); an
+error is never swallowed and a propagating exception is never replaced.
 """
 
 import logging

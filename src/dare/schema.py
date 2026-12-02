@@ -9,6 +9,7 @@ lives in the one `Workflow` validator, which raises `ConfigError` with the dotte
 import hashlib
 import json
 import math
+import reprlib
 from enum import StrEnum
 from typing import Any, Self
 
@@ -144,6 +145,9 @@ class OutputsSection(Frozen):
 
 
 class LoggingSection(Frozen):
+    """Logging, an optional section: the root level, text or JSON records on stderr, and the level of Luigi's loggers
+    (`docs/practices.md`, Logging)."""
+
     level: LogLevel = LogLevel.INFO
     format: LogFormat = LogFormat.TEXT
     luigi_level: LogLevel = LogLevel.WARNING
@@ -241,11 +245,14 @@ def _check_fill(value: int | float | None, column: Column, path: str) -> None:
 
 
 def _check_bound(value: int | float, column: Column, path: str) -> None:
-    """A bound is a number, never NaN; on an int column an exact in-range int, so the rule's cast is exact."""
+    """A bound is a number, never NaN; on a float column a finite bound stays finite in the column's dtype (`.inf` or
+    `-.inf` leaves a side open); on an int column an exact in-range int, so the rule's cast is exact."""
     if isinstance(value, float) and math.isnan(value):
         raise ConfigError(path, "a bound cannot be NaN")
     if column.numpy_dtype.kind != "i":
-        _cast(value, column, path)
+        cast = _cast(value, column, path)
+        if math.isfinite(value) and not np.isfinite(cast):
+            raise ConfigError(path, f"bound {value!r} overflows {column.dtype}; use .inf for an open side")
         return
     if not isinstance(value, int):
         raise ConfigError(path, f"{column.dtype} column {column.name!r} needs int bounds: a float cannot hold them all")
@@ -272,14 +279,22 @@ def config_error(exc: ValidationError, data: object, prefix: str = "") -> Config
 
     Pydantic appends union member tags to an error's location (`max.int`, `max.float`); walking the validated `data`
     along the location keeps only the segments that name real keys and indices, plus the absent key of a missing
-    field. Messages of every error at that path are joined; errors at other paths are counted.
+    field. Messages of every error at that path are joined; an enum, type or parsing error at that path appends the
+    first such error's input and its type, `(got False: bool)`, before the count of the others, the input abbreviated
+    by `reprlib` (a long string, list or mapping, such as a section of the wrong type, keeps the line short); errors at
+    other paths are counted.
     """
     errors = exc.errors(include_url=False)
     paths = [_error_path(error, data) for error in errors]
     first = paths[0]
-    messages = dict.fromkeys(error["msg"] for error, path in zip(errors, paths, strict=True) if path == first)
+    at_first = [error for error, path in zip(errors, paths, strict=True) if path == first]
+    messages = dict.fromkeys(error["msg"] for error in at_first)
+    typed = next(
+        (error for error in at_first if error["type"] == "enum" or error["type"].endswith(("_type", "_parsing"))), None
+    )
+    got = "" if typed is None else f" (got {reprlib.repr(typed['input'])}: {type(typed['input']).__name__})"
     others = sum(path != first for path in paths)
-    message = "; ".join(messages) + (f" (and {others} more error(s))" if others else "")
+    message = "; ".join(messages) + got + (f" (and {others} more error(s))" if others else "")
     return ConfigError(".".join(part for part in (prefix, first) if part), message)
 
 

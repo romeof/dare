@@ -20,9 +20,12 @@ uv run python scripts/benchmark.py --data <bench-dir> --scales 10 100 1000 --bat
   runs on the HDF5 input; Preprocessing on the output of one Reading cell. Every cell runs at prefetch 0 and 2.
 - **Processes.** Every cell runs in a fresh child process: the peak only grows within a process, so one process per
   cell is the only exact measure. Wall time covers the cell's work, not its imports. Peak RSS is the process's own peak
-  (Windows `PeakWorkingSetSize`, Linux `VmHWM`), so it includes the import baseline of about 85 to 95 MiB.
+  (Windows `PeakWorkingSetSize`, Linux `VmHWM`), so it includes the import baseline of about 85 to 95 MiB. Every cell
+  is bounded at 3,600 s, above the slowest measured cell (622.8 s, [Larger than RAM](#larger-than-ram)).
 - **File cache.** Before the timed cells of an input, one untimed read warms the cache; the prefetch order alternates
   between inputs, so cache state cannot favour one depth.
+- **One benchmark run per `--data` directory.** The generated inputs and the task targets reuse fixed names under it,
+  so two runs sharing one directory replace each other's files.
 
 ## Scales and the memory bound
 
@@ -38,8 +41,9 @@ scale's largest peak, every reader's and every task's peak RSS grows by at most 
 
 Every default reader and both tasks stay within the bound, with growth between 0.2 % and 12.2 % (the tasks at their
 shipped prefetch settings: 9.1 % and 5.1 %); see the second table. The memory-mapped reads grow with the file, as
-resident mapped pages count toward peak RSS. A term that grows per batch rather than per row would hide in these
-scales, which hold at most 306 batches; the [many-batch run](#many-batches) measures it.
+resident mapped pages count toward peak RSS: the bound covers the readers at their defaults and both tasks; the opt-in
+memory map is outside it by design and stays available. A term that grows per batch rather than per row would hide in
+these scales, which hold at most 306 batches; the [many-batch run](#many-batches) measures it.
 
 ## Results
 
@@ -203,19 +207,23 @@ Wall times here measure the per-batch overhead of 64-row batches, not throughput
 
 The rule: each task's `prefetch_batches` default in `configs/workflow.yaml` is the faster of 0 and 2 for that task on
 the default input (HDF5) at the largest scale; a lead under 5 % is a tie, which keeps 0, the simpler. Where single runs
-fall on both sides of the threshold, six alternating runs per depth decide by their medians. Measured:
+fall on both sides of the threshold, series of six alternating runs per depth are measured, and the pooled median of
+every series decides. Measured:
 
 | Task | Prefetch 0 | Prefetch 2 | Default |
 |---|---:|---:|---:|
 | Reading | 9.535 s | 8.066 s | 2 (15 % faster) |
-| Preprocessing | 10.148 s | 9.613 s | 0 (a 3.2 % median lead over six repeats) |
+| Preprocessing | 10.148 s | 9.613 s | 0 (a tie: pooled median leads of 4.2 % and 4.8 %) |
 
 Preprocessing's lead for prefetch 2 sits on the threshold: single runs have measured it between -1.3 % and +8.4 %, and
-at 5.3 % in the run above. Six runs per depth of the benchmark's own child at scale 10,000, in alternating order
+at 5.3 % in the run above. Series of six runs per depth of the benchmark's own child at scale 10,000, in alternating
+order
 (`scripts/benchmark.py --measure preprocessing --format parquet --input <bench-dir>/scale-10000/reading-2 --depth 0`,
-then `--depth 2`, each with a fresh `--target`), gave medians of 11.453 s at prefetch 0 and 11.081 s at prefetch 2: a
-3.2 % lead, a tie, as in two earlier series (3.7 % and 4.5 %). Absolute times vary with the machine's load between
-runs; the alternating order gives both depths the same conditions.
+then `--depth 2`, each with a fresh `--target`), were measured four times during the build, with median leads of 3.7 %,
+4.5 %, 3.2 % and 7.5 %: a single series falls on either side of the threshold. Pooled, the two series on the final
+code give a 4.2 % median lead (12 pairs) and all four give 4.8 % (24 pairs): a tie, which keeps 0. The 3.2 % series
+measured medians of 11.453 s at prefetch 0 and 11.081 s at prefetch 2. Absolute times vary with the machine's load
+between runs; the alternating order gives both depths the same conditions.
 
 The producer thread pays off where reading and processing overlap: decompressing HDF5 while the consumer writes
 Parquet. Preprocessing reads its input faster than it applies the rules and writes, so a reader ahead of it gains less

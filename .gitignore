@@ -14,5 +14,6 @@ bench/
 # Generated text output; tracked text documents are .md
 *.txt
 
-# Temporary directories a crashed run leaves behind (atomic publish, removal, the generator)
+# Temporary directories a killed run leaves behind: a task target's, removed by the next build or removal of that target
+# once its process no longer runs; the generator's, cleared by its next run
 *.tmp-*/
