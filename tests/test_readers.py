@@ -1,6 +1,7 @@
 """Every reader (criterion 3): the shipped examples, round trips through the generator's writers, read modes, zero
 rows and column order; DARE-detected failures raise with no cause, library-detected ones are wrapped with theirs."""
 
+import importlib
 import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -10,6 +11,7 @@ import h5py
 import numpy as np
 import numpy.lib.format
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import uproot
 from helpers import FORMATS, LoadExample, ReadAll, assert_same_arrays
@@ -74,9 +76,27 @@ def test_example_loads_through_its_shipped_overlay(fmt: str, load_example: LoadE
     assert_same_arrays(read_all(build_reader(workflow.dataset, workflow.reading.batch_rows)), generate.dataset())
 
 
+def test_every_builtin_registers_from_its_module() -> None:
+    """Each built-in's registry line names the module whose import registers it under that name."""
+    from dare.readers.registry import BUILTIN_MODULES
+
+    for name, module in BUILTIN_MODULES.items():
+        importlib.import_module(module)
+        assert REGISTRY[name].__module__ == module
+        assert REGISTRY[name].name == name
+
+
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_bool_int_float_dataset_round_trips(fmt: str, tmp_path: Path, read_all: ReadAll) -> None:
     assert_same_arrays(read_all(reader(fmt, write(fmt, tmp_path, mixed()))), mixed())
+
+
+def test_a_parquet_file_without_page_checksums_is_read(tmp_path: Path, read_all: ReadAll) -> None:
+    """A file written by pyarrow with its defaults (dictionary encoding) and no page checksum reads with the reader's
+    verification on: it checks only the pages that carry one."""
+    path = tmp_path / "foreign.parquet"
+    pq.write_table(pa.table(mixed()), path, write_page_checksum=False)
+    assert_same_arrays(read_all(reader("parquet", path)), mixed())
 
 
 @pytest.mark.parametrize("fmt", ["csv", "jsonl"])

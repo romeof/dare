@@ -15,7 +15,7 @@ part files, the HDF5 reader a group of datasets, the ROOT reader the branches of
 
 ## Walkthrough
 
-A new format is one reader module, its one import line, and its test. The worked example in this repository is
+A new format is one reader module, its one registry line, and its test. The worked example in this repository is
 [`tests/test_plugin.py`](../tests/test_plugin.py): a reader for a run-length text format that exists only in that
 test, registered there and run through `pipeline.py`. The walkthrough below adds a reader for
 [logfmt](https://brandur.org/logfmt), lines of `key=value` pairs.
@@ -64,11 +64,11 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
            return arrays
    ```
 
-2. Register it: add one line to `src/dare/readers/__init__.py`, in alphabetical order (between `jsonl` and `npy` for
-   logfmt); ruff's import sorting, run in CI, enforces it:
+2. Register it: add one line to `BUILTIN_MODULES` in `src/dare/readers/registry.py`, kept alphabetical (between
+   `jsonl` and `npy` for logfmt); the registry imports the module when a workflow first names `logfmt`:
 
    ```python
-   from dare.readers import logfmt as logfmt
+   "logfmt": "dare.readers.logfmt",
    ```
 
 3. Test it: create `tests/test_logfmt.py`, which writes the example dataset as logfmt and runs it through the whole

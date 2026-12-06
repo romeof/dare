@@ -7,10 +7,11 @@ configurable rules, and stays correct, robust and efficient as the input grows p
   and column; every output is published all or nothing; a failure in a background thread reaches the caller as the
   original exception.
 - **Efficient.** Data streams in fixed-size batches, so peak memory stays flat: 1.5 billion rows, 1.13 times this
-  machine's RAM, ran through both steps in at most 156 MiB ([performance](#performance)). An identical rerun computes
-  nothing, and a changed rule reruns only the step it affects.
+  machine's RAM, ran through both steps in at most 156 MiB (measured on the code before `3a2c075`;
+  [performance](#performance)). An identical rerun computes nothing, and a changed rule reruns only the step it
+  affects.
 - **Format-agnostic.** HDF5, ROOT, Parquet, Arrow IPC, CSV, JSON Lines and NPY are the initial readers, not the limits:
-  a new format is one module, one import line and its test.
+  a new format is one module, one registry line and its test.
 - **Reproducible.** Seeded example data with checksums, one lock file for Windows and Linux, a manifest beside every
   output, and CI on both platforms.
 
@@ -88,7 +89,7 @@ report and a manifest.
 
   A skipped task's line shows the reused output's recorded time and path.
 
-- **Tests:** `uv run pytest -q` runs 336 tests in about 40 s on the machine of [Performance](#performance), with 100 %
+- **Tests:** `uv run pytest -q` runs 360 tests in about 40 s on the machine of [Performance](#performance), with 100 %
   line coverage of the package on Windows (the Win32 process check runs only there); what each test module proves is in
   [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
@@ -203,11 +204,13 @@ Measured on an AMD Ryzen 7 7735HS (8 cores, 16 threads), 29.75 GiB RAM, NVMe SSD
 
 | Run | Rows | Peak memory | Wall time |
 |---|---:|---|---|
-| Benchmark, `uv run python scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000` | 200,000 to 20 million | every default reader grew by at most 6.1 % across the 100x span, Reading by 9.1 % and Preprocessing by 5.1 % | Reading 8.1 s, Preprocessing 10.1 s at 20 million rows |
-| Larger than RAM, `uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2` | 1.5 billion (33.5 GiB decoded, 1.13x RAM) | Reading 138.5 MiB, Preprocessing 156.1 MiB: at most 18.5 % above their peaks at 20 million rows | Reading 551 s, Preprocessing 623 s |
+| Benchmark, `uv run python scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000` | 200,000 to 20 million | every default reader grew by at most 6.4 % across the 100x span, Reading by 7.0 % and Preprocessing by 7.2 % | Reading 1.8 s, Preprocessing 2.5 s at 20 million rows |
+| Larger than RAM (measured on the code before `3a2c075`), `uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2` | 1.5 billion (33.5 GiB decoded, 1.13x RAM) | Reading 138.5 MiB, Preprocessing 156.1 MiB: at most 18.5 % above their peaks at 20 million rows | Reading 551 s, Preprocessing 623 s |
 
-Peak memory includes the import baseline of about 85 to 95 MiB. The full tables, the method, the prefetch defaults and
-the four reader fixes the measurements forced are in [`docs/performance.md`](docs/performance.md).
+Peak memory includes the import baseline of about 87 MiB. The full tables, the method, the prefetch defaults and the
+four reader fixes the measurements forced are in [`docs/performance.md`](docs/performance.md), with the measured
+[CSV parser block](docs/performance.md#csv-parser-block) and the [dictionary-free intermediate and lazy reader
+imports](docs/performance.md#dictionary-free-intermediate-and-lazy-reader-imports).
 
 ## 6. References and limitations
 
@@ -235,9 +238,10 @@ seven example files, their readers and why these formats were chosen: [`docs/for
 - **Rules:** per batch and per key; no rule that needs a global statistic, such as outlier removal.
 - **Output keys:** they hash the configuration and the input fingerprint, never the code; after a code change that
   alters outputs, run `pipeline.py --force`. Old outputs accumulate until removed.
-- **A single large Parquet input file:** its footer grows by about 5 KiB per row group while the file is read; store
-  an input of many thousands of row groups as a directory of part files, which the reader streams one file at a time,
-  in natural name order (`part-2` before `part-10`).
+- **A single large Parquet input file:** its footer grows by about 5 KiB per row group while the file is read (measured
+  on a file written with dictionary encoding and no page checksums); store an input of many thousands of row groups as
+  a directory of part files, which the reader streams one file at a time, in natural name order (`part-2` before
+  `part-10`).
 - **Memory maps:** an option for Arrow IPC and NPY, off by default, since mapped pages grow peak memory with the file.
 - **Platforms:** CI runs on Windows and Linux; the performance figures are from Windows only.
 

@@ -1,7 +1,9 @@
-"""Provenance: the git state of the code's repository or null, its bounded git calls, package versions, and the
-manifest round trip."""
+"""Provenance: the git state of the code's repository or null, its bounded git calls, package versions, the manifest
+round trip, and the located error of a file that is not a manifest."""
 
+import dataclasses
 import importlib.metadata
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -10,8 +12,19 @@ from typing import Any
 import pytest
 
 from dare import errors, provenance
-from dare.provenance import build_manifest, git_state, package_versions, read_manifest, start_clock, write_manifest
+from dare.provenance import (
+    Manifest,
+    build_manifest,
+    git_state,
+    manifest_path,
+    package_versions,
+    read_manifest,
+    start_clock,
+    write_manifest,
+)
 from dare.schema import OutputsSection
+
+MANIFEST_PLUS_A_KEY = json.dumps({field.name: None for field in dataclasses.fields(Manifest)} | {"extra": 1}).encode()
 
 
 def test_git_absent_gives_null(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -119,3 +132,22 @@ def test_manifest_round_trip(tmp_path: Path) -> None:
     assert manifest.git == git_state(provenance.PACKAGE_DIR)
     write_manifest(tmp_path, manifest)
     assert read_manifest(tmp_path) == manifest
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"[1, 2]", "not a JSON object (got [1, 2]: list)"),
+        (b"{}", "not a manifest: TypeError: "),
+        (b"not json", "not a JSON file: JSONDecodeError: "),
+        (b"", "not a JSON file: JSONDecodeError: "),
+        (b"\xff\xfe", "not a JSON file: UnicodeDecodeError: "),
+        (MANIFEST_PLUS_A_KEY, "not a manifest: TypeError: "),
+    ],
+)
+def test_a_file_that_is_not_a_manifest_is_a_located_error(content: bytes, reason: str, tmp_path: Path) -> None:
+    path = manifest_path(tmp_path)
+    path.write_bytes(content)
+    with pytest.raises(errors.TargetError) as caught:
+        read_manifest(tmp_path)
+    assert str(caught.value).startswith(f"{path}: {reason}")

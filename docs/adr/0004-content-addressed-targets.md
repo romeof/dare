@@ -18,10 +18,14 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
 - Every target is built in a temporary sibling and published by one `os.replace` (`src/dare/atomic.py`): an exception
   leaves neither the target nor the temporary directory; a killed process leaves `<target>.tmp-<pid>`, which the next
   build or removal of that target removes once no process with that id runs; a leftover that cannot be removed fails
-  that build with the OS error naming it.
+  that build with the OS error naming it. On Windows a rename refused while the target does not exist is retried a few
+  times within about a second, since a scanner may hold a fresh directory briefly.
 - The intermediate between the tasks is a directory of Zstandard-compressed Parquet part files of at most 256 row
   groups, one row group per batch, read back through the registered `parquet` reader. One module names it
-  (`src/dare/storage.py`).
+  (`src/dare/storage.py`). The parts are dictionary-free, integers delta-encoded, floats byte-stream-split and bools
+  plain, since near-unique values do not compress through a dictionary; every page carries a checksum that the reader
+  verifies, since a value damaged in these encodings would otherwise decode silently wrong, which
+  `tests/test_storage.py` pins.
 - `pipeline.py --force` removes the requested tasks' targets, downstream first, each moved aside in one step and then
   deleted, so a failed removal never leaves a partial target.
 - Each build starts from fresh task instances: Luigi caches instances per process, and a memoized key could otherwise

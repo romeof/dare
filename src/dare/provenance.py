@@ -6,7 +6,6 @@ commit null before the first one; or null), the Python, package and dependency v
 """
 
 import hashlib
-import json
 import platform
 import re
 import shutil
@@ -20,9 +19,9 @@ from importlib.metadata import requires, version
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from dare.atomic import write_json
+from dare.atomic import read_json_object, write_json
 from dare.constants import GIT_NO_SUCH_REVISION, GIT_NOT_A_REPOSITORY, GIT_TIMEOUT_S, MANIFEST_FILE
-from dare.errors import ProvenanceError, TargetError
+from dare.errors import ProvenanceError, TargetError, describe_error
 from dare.schema import Frozen
 
 PACKAGE = __name__.partition(".")[0]
@@ -97,11 +96,16 @@ def write_manifest(directory: Path, manifest: Manifest) -> None:
 
 
 def read_manifest(directory: Path) -> Manifest:
-    """The manifest of the task output in `directory`; a folder without one is a `TargetError`."""
+    """The manifest of the task output in `directory`; a folder without one, or with a file that is not a manifest,
+    is a `TargetError` naming the file."""
     path = manifest_path(directory)
     if not path.is_file():
         raise TargetError(f"no manifest at {path}: not a task output")
-    return Manifest(**json.loads(path.read_text(encoding="utf-8")))
+    data = read_json_object(path)
+    try:
+        return Manifest(**data)
+    except TypeError as exc:  # missing or unknown keys
+        raise TargetError(f"{path}: not a manifest: {describe_error(exc)}") from exc
 
 
 def manifest_path(directory: Path) -> Path:

@@ -332,6 +332,28 @@ def test_a_reading_target_without_its_manifest_is_invalid(
     assert summary(caplog) == ["Reading invalid:", "Preprocessing incomplete:"]
 
 
+def test_a_corrupt_manifest_is_one_located_error(
+    repo_root: Path, load_example: LoadExample, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reading's manifest, unparseable, fails Preprocessing, which reads it, and ends the run at the summary, which
+    reads the skipped Reading's: one located line, no traceback."""
+    out = tmp_path / "out"
+    assert run_pipeline(repo_root, out) == 0
+    reading_key, preprocessing_key = task_keys(load_example("hdf5"))
+    manifest = out / "reading" / reading_key / MANIFEST_FILE
+    manifest.write_bytes(b"{")
+    shutil.rmtree(out / "preprocessing" / preprocessing_key)
+    caplog.clear()
+    with pytest.raises(SystemExit) as caught:
+        run_pipeline(repo_root, out)
+    assert caught.value.code == 1
+    assert any(isinstance(error, TargetError) and "not a JSON file" in str(error) for error in task_errors(caplog))
+    last = [record for record in caplog.records if record.levelno >= logging.ERROR][-1]
+    assert last.name == "dare.cli"
+    assert last.getMessage().startswith(f"{manifest}: not a JSON file: JSONDecodeError: ")
+    assert last.exc_info is None
+
+
 def test_an_empty_preprocessing_target_is_invalid(
     repo_root: Path, load_example: LoadExample, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

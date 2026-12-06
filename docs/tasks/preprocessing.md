@@ -42,6 +42,8 @@ input target without its manifest or parts fails as a located error. Code:
 ## Data Conditions
 
 - The input is Reading's output for the same dataset and reading sections.
+- A manifest that is not DARE's JSON (unparseable, not an object, or with missing or unknown keys) is a located
+  `TargetError` naming the file: the input's fails this task; a skipped target's is the run summary's one error line.
 - Refused at startup, each as a located configuration error:
   - a rule naming an unknown column, or a second rule of one family on one column (on one key, for ordering);
   - a missing-value rule on a column that is not a nullable float column; `fill` without a value, or with a value not
@@ -55,7 +57,11 @@ input target without its manifest or parts fails as a located error. Code:
   range is refused, and `.inf` or `-.inf` leaves a side open, so a stored infinity passes only an open side.
 - The ordering rule sorts each batch's surviving rows by key once and then loops over the keys present in the batch:
   the cost is negligible for a few keys and grows with the number of distinct keys per batch (millions of keys per
-  batch would spend most of their time in that loop).
+  batch would spend most of their time in that loop). Measured with the shipped rules on seeded 65,536-row batches
+  (median of 20 batches, on the machine of `docs/performance.md`), applying them takes 2.77 ms per batch at 4 distinct
+  keys, 5.15 ms at 100, 13.50 ms at 1,000, 90.72 ms at 10,000 and 541.93 ms at 65,536 (every row its own key). The
+  rule keeps the largest time of every key it has seen, across batches: 98 bytes per key (93.4 MiB per million keys,
+  measured by `tracemalloc`).
 
 ## Parameters
 

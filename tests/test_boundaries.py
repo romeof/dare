@@ -1,8 +1,11 @@
 """Boundaries (criteria 1 and 14): outside the reader layer the workflow names no reader and no format library, except
-the one module that stores the intermediate; only the task module imports luigi."""
+the one module that stores the intermediate; importing the reader package loads no format library; only the task
+module imports luigi."""
 
 import ast
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from helpers import REPO_ROOT
@@ -11,6 +14,7 @@ from dare import storage
 from dare.readers import REGISTRY
 
 ALLOWED = Path("src/dare/storage.py")  # the one module allowed to name the intermediate's format
+CHILD_TIMEOUT_S = 60  # the bound on the child interpreter that imports the reader package
 FORMAT_WORDS = re.compile(
     r"(?<![A-Za-z0-9_])(h5py|uproot|awkward|pyarrow|arrow|hdf5|h5|parquet|feather|ipc|csv|jsonl|npy|npz|ttree)"
     r"(?![A-Za-z0-9_])",
@@ -39,14 +43,18 @@ def test_scanned_files_are_the_workflow_files() -> None:
 
 
 def test_no_string_literal_names_a_registered_reader() -> None:
-    assert len(REGISTRY) >= 7
+    """Every reader name, a built-in's loaded or not."""
+    from dare.readers import reader_names
+
+    names = set(reader_names())
+    assert len(names) >= 7
     for path in workflow_files():
         if path == ALLOWED:
             continue
         tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
         constants = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)]
         literals = {value for value in constants if isinstance(value, str)}
-        assert not literals & set(REGISTRY), path
+        assert not literals & names, path
 
 
 def test_format_words_and_calls_appear_only_in_the_intermediate_module() -> None:
@@ -56,6 +64,15 @@ def test_format_words_and_calls_appear_only_in_the_intermediate_module() -> None
 
 def test_the_intermediate_reader_is_registered() -> None:
     assert storage.INTERMEDIATE_READER in REGISTRY
+
+
+def test_importing_the_reader_package_loads_no_format_library() -> None:
+    """In a fresh interpreter: the registry imports a built-in reader's module only when a workflow names it."""
+    code = "import sys; import dare.readers; print(sorted({'h5py', 'uproot', 'pyarrow'} & sys.modules.keys()))"
+    child = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=CHILD_TIMEOUT_S, check=True
+    )
+    assert child.stdout.strip() == "[]"
 
 
 def test_only_the_task_module_imports_luigi() -> None:

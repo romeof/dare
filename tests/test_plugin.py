@@ -102,6 +102,22 @@ def test_registration_refuses_a_duplicate_name() -> None:
         register_reader(duplicate)
 
 
+def test_a_duplicate_of_an_unloaded_builtin_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A built-in reader's name is refused to any other class, its module loaded or not: here no reader is registered,
+    and a registration that should have been refused lands in the patched registry, which teardown discards."""
+    monkeypatch.setattr("dare.readers.registry.REGISTRY", {})
+    duplicate = type("Duplicate", (_Minimal,), {"name": "root"})
+    with pytest.raises(ValueError, match="'root' is already registered"):
+        register_reader(duplicate)
+
+
+def test_registration_refuses_a_duplicate_plugin_name(register: Register) -> None:
+    """A plugin's name, once registered, is refused to any other class."""
+    register(type("First", (_Minimal,), {"name": "twice"}))
+    with pytest.raises(ValueError, match="'twice' is already registered by First"):
+        register(type("Second", (_Minimal,), {"name": "twice"}))
+
+
 @pytest.mark.parametrize("errors", [[ValueError], (ValueError, Exception), (BaseException,), ("ValueError",)])
 def test_registration_refuses_broad_or_malformed_library_errors(errors: object) -> None:
     broad = type("Broad", (_Minimal,), {"name": "broad", "LIBRARY_ERRORS": errors})

@@ -1,4 +1,5 @@
-"""DARE's exception hierarchy and the location a reader or contract failure points to.
+"""DARE's exception hierarchy, the location a reader or contract failure points to, and the one-line text of a wrapped
+exception.
 
 `DareError` subclasses `Exception` only, never `ValueError` or `AssertionError`: Pydantic then propagates it unchanged
 out of a model validator, and no reader's `LIBRARY_ERRORS` tuple can wrap it.
@@ -73,8 +74,13 @@ class StreamError(DareError):
 
 
 class TargetError(DareError):
-    """A task target cannot be published or is missing."""
+    """A task target cannot be published, is missing, or is not a task output."""
 
 
 class ProvenanceError(DareError):
     """The manifest cannot be built."""
+
+
+def describe_error(exc: BaseException) -> str:
+    """A library exception as one line: its class and its message."""
+    return " ".join(f"{type(exc).__name__}: {exc}".split())

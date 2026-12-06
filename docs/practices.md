@@ -19,7 +19,7 @@ a cost.
 | Efficiency | Vectorized rules on boolean masks; loops over keys, never rows | NumPy speed without a compiler | The ordering rule loops over the keys present in each batch | `src/dare/rules.py` |
 | Efficiency | Measure before optimizing: one process per benchmark cell, defaults set from numbers | The prefetch thread and memory maps are used only where they help | The benchmark must be rerun when the code changes | `scripts/benchmark.py`, `docs/performance.md` |
 | Architecture | Orchestration apart from processing: only the task module imports Luigi | The logic is tested without Luigi, and Luigi could be replaced | One more layer between the tasks and their logic | `src/dare/tasks.py`, `src/dare/stages.py` |
-| Architecture | One reader contract and a registry; no format branch in the workflow | A new format is a module, an import line and a test | The configuration names its reader | `src/dare/readers/registry.py`, `tests/test_boundaries.py` |
+| Architecture | One reader contract and a registry; no format branch in the workflow | A new format is a module, a registry line and a test | The configuration names its reader | `src/dare/readers/registry.py`, `tests/test_boundaries.py` |
 | Simplicity | Named constants, strict typing, lint and formatting in the checks | Mistakes surface before the code runs | Annotations everywhere; untyped libraries need scoped settings | `src/dare/constants.py`, `pyproject.toml` |
 | Observability | Standard-library logging, text or JSON; Luigi at WARNING; one summary line per task | No logging dependency; machine-readable when needed | No structured fields beyond the message | `src/dare/logconfig.py`, `pipeline.py` |
 

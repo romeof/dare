@@ -1,5 +1,6 @@
 """All-or-nothing directories (criteria 6 and 7): publishing, removal, temporary-directory cleanup and its failures, the
-sweep of what a killed process left, and a target another process publishes first."""
+sweep of what a killed process left, a target another process publishes first, and the retry of a rename refused on
+Windows."""
 
 import logging
 import os
@@ -238,20 +239,57 @@ def test_a_failed_exit_code_query_raises(monkeypatch: pytest.MonkeyPatch) -> Non
         atomic._process_alive(os.getpid())
 
 
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The delays asked of `time.sleep`, recorded instead of waited."""
+    recorded: list[float] = []
+    monkeypatch.setattr(time, "sleep", recorded.append)
+    return recorded
+
+
+def publish_on(platform: str, monkeypatch: pytest.MonkeyPatch, target: Path) -> str:
+    """`publish_directory(target, fill)` with `sys.platform` set to `platform` for that call only, so both branches of
+    the retry run on every host. Precondition: no `<target>.tmp-<pid>` sibling exists (a fresh `tmp_path` has none),
+    since `_sweep_stale` would check its process on the patched platform's branch: on Linux the Win32 branch raises
+    `NameError` (`kernel32` exists only on Windows), and on Windows the POSIX branch's `os.kill(pid, 0)` sends
+    `signal.CTRL_C_EVENT`, which is 0 there, instead of probing."""
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        return publish_directory(target, fill)
+
+
+def refused(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The publish's WARNING records: one per refused rename that is retried."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "dare.atomic" and record.levelno == logging.WARNING
+    ]
+
+
 def test_a_target_another_process_publishes_meanwhile_is_a_target_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
 ) -> None:
+    """Never retried, on Windows either: the rename failed because the target exists."""
     target = tmp_path / "key"
     another_process_publishes(monkeypatch, target)
     with pytest.raises(TargetError, match="already exists") as caught:
-        publish_directory(target, fill)
+        publish_on("win32", monkeypatch, target)
     assert isinstance(caught.value.__cause__, OSError)
     assert siblings(target) == ["key"]
+    assert sleeps == []
 
 
+@pytest.mark.parametrize(("platform", "retried"), [("win32", 4), ("linux", 0)])
 def test_a_failed_publish_without_a_target_propagates_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    platform: str,
+    retried: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Every rename refused: on Windows the last of five attempts raises, elsewhere the only one."""
     target = tmp_path / "key"
     error = PermissionError(13, "a file is held open")
 
@@ -260,9 +298,65 @@ def test_a_failed_publish_without_a_target_propagates_unchanged(
 
     monkeypatch.setattr("dare.atomic.os.replace", refuse)
     with pytest.raises(PermissionError) as caught:
-        publish_directory(target, fill)
+        publish_on(platform, monkeypatch, target)
     assert caught.value is error
     assert list(tmp_path.iterdir()) == []
+    assert sleeps == [0.25] * retried
+    assert len(refused(caplog)) == retried
+
+
+def test_a_refused_publish_is_retried_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sleeps: list[float], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Refused twice, as a scanner holding the fresh directory refuses it, then published by the third attempt."""
+    target = tmp_path / "key"
+    replace = os.replace
+    attempts: list[Path] = []
+
+    def refuse_twice(source: Path, destination: Path) -> None:
+        attempts.append(Path(destination))
+        if len(attempts) <= 2:
+            raise PermissionError(13, "held by a scanner")
+        replace(source, destination)
+
+    monkeypatch.setattr("dare.atomic.os.replace", refuse_twice)
+    assert publish_on("win32", monkeypatch, target) == "built"
+    assert sorted(path.name for path in target.iterdir()) == ["data.bin", "manifest.json"]
+    assert siblings(target) == ["key"]
+    assert sleeps == [0.25, 0.25]
+    assert refused(caplog) == [
+        f"{target}: publish refused ([Errno 13] held by a scanner); retry {retry} of 4" for retry in (1, 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "creates_target"),
+    [(PermissionError(13, "access denied"), True), (FileNotFoundError(2, "no such file"), False)],
+)
+def test_only_a_refusal_without_a_target_is_retried(
+    error: OSError,
+    creates_target: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """On Windows, a refusal while the target exists is the `TargetError` at once, and an error other than a refusal
+    propagates at once: neither is retried."""
+    target = tmp_path / "key"
+
+    def fail(source: Path, destination: Path) -> None:
+        if creates_target:
+            target.mkdir()
+        raise error
+
+    monkeypatch.setattr("dare.atomic.os.replace", fail)
+    with pytest.raises((TargetError, OSError)) as caught:
+        publish_on("win32", monkeypatch, target)
+    assert isinstance(caught.value, TargetError) is creates_target
+    assert (caught.value.__cause__ if creates_target else caught.value) is error
+    assert sleeps == []
+    assert refused(caplog) == []
 
 
 def test_cleanup_failure_keeps_the_original_exception_with_a_note(

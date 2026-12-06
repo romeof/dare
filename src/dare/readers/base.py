@@ -15,7 +15,7 @@ from typing import Any, ClassVar, final
 from numpy.typing import NDArray
 
 from dare.contract import Batch, equal_length, validate_batch
-from dare.errors import Location, ReaderError
+from dare.errors import Location, ReaderError, describe_error
 from dare.schema import Column, Frozen
 
 _EXHAUSTED = object()
@@ -155,8 +155,3 @@ def natural_key(path: PurePath) -> tuple[tuple[tuple[tuple[int, int | str], ...]
         ),
         path.parts,
     )
-
-
-def describe_error(exc: BaseException) -> str:
-    """A library exception as one line: its class and its message."""
-    return " ".join(f"{type(exc).__name__}: {exc}".split())

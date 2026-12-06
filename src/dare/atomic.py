@@ -3,24 +3,33 @@
 An exception leaves neither the target nor the temporary directory; a killed process leaves `<target>.tmp-<pid>`, which
 the next build or removal of that target removes once no process with that id runs; a leftover that cannot be removed
 fails that build with the OS error naming it. A cleanup failure is logged and attached to the original exception, which
-is re-raised unchanged.
+is re-raised unchanged. On Windows, a rename refused while the target does not exist is retried a few times within
+about a second, since a scanner may hold a fresh directory briefly.
+
+It also writes a build's JSON files inside the unpublished build directory (`write_json`) and reads one back as a JSON
+object, a file that is not one being a `TargetError` naming it (`read_json_object`).
 """
 
 import glob
 import json
 import logging
 import os
+import reprlib
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from dare.constants import TEMP_SUFFIX
-from dare.errors import TargetError
+from dare.errors import TargetError, describe_error
 
 logger = logging.getLogger(__name__)
 
+REPLACE_TRIES = 5  # Windows only: a scanner may hold a fresh directory briefly; about one second of retries in all
+REPLACE_RETRY_S = 0.25
 MAX_PID = 2**31 - 1  # the largest id asked about: POSIX's os.kill takes a C int, and ctypes masks a DWORD silently
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_INVALID_PARAMETER = 87  # OpenProcess's answer for an id that no process holds
@@ -43,18 +52,26 @@ def publish_directory[T](target: Path, build: Callable[[Path], T]) -> T:
     """Build `target` in a temporary sibling with `build(temp)`, then publish it in one step; return what `build`
     returned. The siblings killed processes left are swept first (`_sweep_stale`). An existing target is a
     `TargetError`, also when another process publishes it meanwhile: a directory cannot be replaced in one step on
-    every platform."""
+    every platform. On Windows, a rename refused with `PermissionError` while the target does not exist is retried,
+    `REPLACE_TRIES` attempts `REPLACE_RETRY_S` apart, each retry logged at WARNING; the last refusal, like every other
+    failure without a target, propagates unchanged."""
     _sweep_stale(target)
     with temp_directory(_temp_sibling(target)) as temp:
         result = build(temp)
         if target.exists():
             raise _exists_error(target)
-        try:
-            os.replace(temp, target)
-        except OSError as exc:
-            if not target.exists():
-                raise
-            raise _exists_error(target) from exc
+        tries = REPLACE_TRIES if sys.platform == "win32" else 1
+        for attempt in range(1, tries + 1):
+            try:
+                os.replace(temp, target)
+                break
+            except OSError as exc:
+                if target.exists():
+                    raise _exists_error(target) from exc
+                if attempt == tries or not isinstance(exc, PermissionError):
+                    raise
+                logger.warning("%s: publish refused (%s); retry %d of %d", target, exc, attempt, tries - 1)
+                time.sleep(REPLACE_RETRY_S)
     return result
 
 
@@ -132,6 +149,18 @@ def write_json(path: Path, value: object) -> None:
     """`value` as sorted, indented UTF-8 JSON with a trailing newline. Written directly: callers write only inside a
     build directory that `publish_directory` has not yet published."""
     path.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def read_json_object(path: Path) -> dict[str, Any]:
+    """The JSON object in `path`; a file that is not UTF-8 JSON, or whose JSON is not an object, is a `TargetError`
+    naming the file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
+        raise TargetError(f"{path}: not a JSON file: {describe_error(exc)}") from exc
+    if not isinstance(data, dict):
+        raise TargetError(f"{path}: not a JSON object (got {reprlib.repr(data)}: {type(data).__name__})")
+    return data
 
 
 def _temp_sibling(target: Path) -> Path:

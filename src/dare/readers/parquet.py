@@ -34,7 +34,7 @@ class ParquetReader(ArrowReader):
         for path in self.resolve():
             if parts:
                 self._begin_file(path)
-            with pq.ParquetFile(path, pre_buffer=False) as file:
+            with pq.ParquetFile(path, pre_buffer=False, page_checksum_verification=True) as file:
                 require_columns(file.schema_arrow.names, self.columns, self.location)
                 for group in range(file.num_row_groups):
                     yield from file.iter_batches(

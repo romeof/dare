@@ -34,13 +34,13 @@ at most that many batches ahead; with 0 both run in the calling thread.
 | `src/dare/streaming.py` | `rebatch` and `Prefetcher`, composed by `stream` |
 | `src/dare/rules.py` | the three rule families and their report |
 | `src/dare/storage.py` | the intermediate store, in part files of bounded size: the one module that names its format |
-| `src/dare/atomic.py` | all-or-nothing directories: publish, remove, temporary directories |
+| `src/dare/atomic.py` | all-or-nothing directories: publish, remove, temporary directories; a build's JSON files, written and read back (one that is not a JSON object is a located error) |
 | `src/dare/keys.py` | content-addressed keys and target paths |
 | `src/dare/provenance.py` | the manifest |
 | `src/dare/stages.py` | the task logic, free of Luigi |
 | `src/dare/tasks.py` | the Luigi tasks: the only module importing luigi |
 | `src/dare/logconfig.py` | one root handler on stderr, text or JSON; Luigi's loggers by name |
-| `src/dare/errors.py`, `src/dare/constants.py` | the exception hierarchy and its locations; named constants |
+| `src/dare/errors.py`, `src/dare/constants.py` | the exception hierarchy, its locations and the one-line error text; named constants |
 | `scripts/generate.py` | the seeded example dataset in every format, written in a temporary folder first, then moved into place file by file |
 | `scripts/describe.py` | inspect inputs or outputs |
 | `scripts/benchmark.py` | wall time and peak memory per reader and per task, one process per cell |

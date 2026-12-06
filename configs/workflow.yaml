@@ -7,14 +7,14 @@ dataset:
     - {name: pressure, dtype: float32, role: value, nullable: true, unit: hPa}
     - {name: humidity, dtype: float32, role: value, nullable: true, unit: "%"}
 
-# prefetch_batches: chosen by the rule in docs/performance.md (Preprocessing: a tie, kept at 0); 0 runs in one thread.
+# prefetch_batches: chosen by the rule in docs/performance.md (2 leads by over 5 % in both tasks); 0 runs in one thread.
 reading:
   batch_rows: 65536
   prefetch_batches: 2
 
 preprocessing:
   batch_rows: 65536
-  prefetch_batches: 0
+  prefetch_batches: 2
   missing:
     - {column: temperature, action: drop}
     - {column: pressure, action: fill, value: 1013.25}

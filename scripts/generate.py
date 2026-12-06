@@ -29,7 +29,6 @@ import h5py
 import numpy as np
 import numpy.lib.format
 import pyarrow as pa
-import pyarrow.parquet as pq
 import uproot
 from numpy.typing import NDArray
 
@@ -186,14 +185,15 @@ def write_root(path: Path, dtypes: Dtypes, rows: int, chunks: Iterable[Arrays]) 
 
 
 def write_parquet(path: Path, dtypes: Dtypes, rows: int, chunks: Iterable[Arrays]) -> None:
-    """Compressed as the intermediate, one row group per chunk. More chunks than one part file holds are written as a
-    directory of part files under the same name, as the intermediate is, so a reader's footer stays bounded."""
+    """Written with the intermediate's settings (`storage.open_writer`), one row group per chunk. More chunks than one
+    part file holds are written as a directory of part files under the same name, as the intermediate is, so a reader's
+    footer stays bounded."""
     schema = _arrow_schema(dtypes)
     batches = (_record_batch(chunk, schema) for chunk in chunks)
     if rows > storage.PART_ROW_GROUPS * CHUNK_ROWS:
         storage.write_parts(batches, path, schema)
         return
-    with pq.ParquetWriter(path, schema, compression=storage.COMPRESSION) as writer:
+    with storage.open_writer(path, schema) as writer:
         for batch in batches:
             if batch.num_rows:
                 writer.write_batch(batch, row_group_size=batch.num_rows)

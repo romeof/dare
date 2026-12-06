@@ -1,5 +1,6 @@
-"""The intermediate store: a row group per batch in part files of bounded size, a part even with no batch, bool round
-trip, a located schema check of every part, and a damaged part named by its error."""
+"""The intermediate store: a row group per batch in part files of bounded size, each column in its encoding without a
+dictionary, a part even with no batch, bool round trip, a located schema check of every part, a damaged part named by
+its error, and a damaged stored value detected by its page checksum."""
 
 from pathlib import Path
 
@@ -45,6 +46,12 @@ def test_one_row_group_per_batch_and_a_round_trip(tmp_path: Path, read_all: Read
     assert part.name == "part-000000.parquet"
     stored = pq.ParquetFile(part)
     assert [stored.metadata.row_group(i).num_rows for i in range(stored.num_row_groups)] == [5, 3, 4]
+    group = stored.metadata.row_group(0)
+    assert {group.column(i).path_in_schema: set(group.column(i).encodings) for i in range(group.num_columns)} == {
+        "time_ns": {"RLE", "DELTA_BINARY_PACKED"},
+        "flag": {"RLE", "PLAIN"},
+        "level": {"RLE", "BYTE_STREAM_SPLIT"},
+    }
     check_schema(tmp_path, COLUMNS)
     expected = {name: np.concatenate([item[name] for item in batches]) for name in batches[0]}
     assert_same_arrays(read_all(open_intermediate(tmp_path, COLUMNS, 4)), expected)
@@ -124,18 +131,46 @@ def complement(path: Path, offset: int) -> None:
         handle.write(bytes(255 - byte for byte in original))
 
 
-def test_a_damaged_data_page_names_its_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The last four bytes of the `level` column chunk of the part's first row group: inside its data page."""
-    part = middle_of_three_parts(tmp_path, monkeypatch)
+def level_chunk(part: Path) -> tuple[int, int]:
+    """The `level` column chunk of the part's first row group: its first byte (its dictionary page's, when it has one)
+    and its size."""
     with pq.ParquetFile(part) as file:
         chunk = file.metadata.row_group(0).column(2)
     start = chunk.dictionary_page_offset if chunk.has_dictionary_page else chunk.data_page_offset
-    complement(part, start + chunk.total_compressed_size - 4)
+    return start, chunk.total_compressed_size
+
+
+def test_a_damaged_data_page_names_its_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last four bytes of the `level` column chunk of the part's first row group: inside its data page."""
+    part = middle_of_three_parts(tmp_path, monkeypatch)
+    start, size = level_chunk(part)
+    complement(part, start + size - 4)
     reader = open_intermediate(tmp_path, COLUMNS, 4)
     with pytest.raises(ReaderError) as caught:
         list(reader.batches())
     assert caught.value.location.source == str(part)
     assert isinstance(caught.value.__cause__, reader.LIBRARY_ERRORS)
+
+
+def test_a_damaged_stored_value_is_detected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The part's one `level` value (NaN, little-endian float32 bytes `00 00 c0 7f`) damaged where its column chunk
+    stores it: a dictionary page would decode it silently wrong, a page checksum detects it. Without verification the
+    part reads cleanly, the value decoded to the complemented bytes: the checksum alone catches the damage."""
+    part = middle_of_three_parts(tmp_path, monkeypatch)
+    start, size = level_chunk(part)
+    value = bytes.fromhex("0000c07f")
+    stored = part.read_bytes()[start : start + size]
+    assert stored.count(value) == 1
+    complement(part, start + stored.index(value))
+    reader = open_intermediate(tmp_path, COLUMNS, 4)
+    with pytest.raises(ReaderError) as caught:
+        list(reader.batches())
+    assert caught.value.location.source == str(part)
+    assert isinstance(caught.value.__cause__, reader.LIBRARY_ERRORS)
+    with pq.ParquetFile(part, page_checksum_verification=False) as file:
+        level = file.read(columns=["level"]).column("level").to_numpy()
+    assert not np.isnan(level).any()
+    assert level.tobytes() == bytes(255 - byte for byte in value)
 
 
 def test_a_damaged_footer_names_its_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

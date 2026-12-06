@@ -11,7 +11,7 @@ import yaml
 
 from dare.config import load_workflow
 from dare.errors import ConfigError
-from dare.readers import REGISTRY
+from dare.readers.registry import BUILTIN_MODULES
 from dare.schema import Workflow
 
 BASE: dict[str, Any] = {
@@ -77,9 +77,12 @@ def test_unknown_key(tmp_path: Path) -> None:
     fails(config, f"{config}: reading.batchrows: Extra inputs are not permitted")
 
 
-def test_unknown_reader_lists_the_registered_names(tmp_path: Path) -> None:
+def test_unknown_reader_lists_the_registered_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every built-in name, its module loaded or not: here no reader is registered. The names come from
+    `BUILTIN_MODULES`, so a new built-in reader needs no edit here (docs/adding-a-format.md)."""
+    monkeypatch.setattr("dare.readers.registry.REGISTRY", {})
     config = base(tmp_path, dataset={**BASE["dataset"], "reader": "xlsx", "options": {}})
-    names = ", ".join(sorted(REGISTRY))
+    names = ", ".join(sorted(BUILTIN_MODULES))
     fails(config, f"{config}: dataset.reader: unknown reader 'xlsx'; registered readers: {names}")
 
 

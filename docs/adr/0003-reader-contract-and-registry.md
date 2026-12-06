@@ -15,14 +15,19 @@ names, and `_iter_raw`, the stored units one at a time. The final methods `resol
 located error when there are none) and `batches` (conversion, the data contract, located wrapping of the library's own
 exception classes) cannot be bypassed. A class decorator registers each reader under its `name` and refuses at import a
 duplicate name, a broad exception list, or an override of a final method, which `typing.final` alone would leave to the
-type checker (`src/dare/readers/registry.py`). The configuration names its reader explicitly
+type checker (`src/dare/readers/registry.py`). The registry names each built-in reader's module and imports it when
+`build_reader` first needs it, so importing `dare.readers` loads no format library; the unknown-reader error lists every
+built-in name from that table, loaded or not; a plugin registers itself by importing its module; a registration under a
+built-in's name from any other module is refused, loaded or not. The configuration names its reader explicitly
 (`dataset.reader`); `build_reader` is the one place a reader is made. `SingleFileReader` is an opt-in base for
 one-file formats; the NPY reader reads a directory of files.
 
 ## Consequences
 
-- A new format is one module, one import line and its test; the workflow, the contract and Preprocessing stay unchanged.
-  `tests/test_plugin.py` proves it with a reader for a format that exists only in the test.
+- A new format is one module, one registry line and its test; the workflow, the contract and Preprocessing stay
+  unchanged. `tests/test_plugin.py` proves it with a reader for a format that exists only in the test.
+- A format library missing from the environment fails at the first `build_reader` of its reader, as that library's
+  `ImportError`, not when `dare.readers` is imported; under `uv run --locked` every library is installed.
 - Failures are located the same way for every format, and DARE's own errors are never mistaken for library errors.
 - Trade-off: the configuration must name its reader, even where a suffix would have been unambiguous.
 
