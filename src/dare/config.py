@@ -25,7 +25,9 @@ def load_workflow(config: Path, overlays: Sequence[Path], sets: Sequence[str]) -
     """The validated workflow of `config`, each overlay merged over it in order, then each `--set dotted.key=value`.
 
     Mappings merge recursively; lists and scalars replace. A failure is raised as a `ConfigError` rendered
-    `<source>: <dotted.path>: <message>`.
+    `<source>: <dotted.path>: <message>`. The dataset's reader is built here to look up its name and validate its
+    options, then dropped, so an unknown reader name or a bad option fails with its located source before any task
+    exists.
     """
     merged = _Merged()
     for path in (config, *overlays):

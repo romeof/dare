@@ -2,6 +2,7 @@
 sweep of what a killed process left, a target another process publishes first, and the retry of a rename refused on
 Windows."""
 
+import ctypes
 import logging
 import os
 import shutil
@@ -24,6 +25,9 @@ CHILD_WAIT_S = 30  # the bound on every wait for a child process
 CHILD_SLEEP_S = 60  # a child that the test kills sleeps at most this long
 POLL_S = 0.05
 TARGET_NAME = "key[0]"  # glob characters: a sweep pattern that did not escape the name would miss its siblings
+ERROR_ACCESS_DENIED = 5  # OpenProcess's answer for a process another user holds: alive, as every error but 87 is
+FAKE_PID = 4242  # any id: the faked calls only compare it, so no process is probed
+WINDOWS_ONLY = "the Win32 process check runs on Windows only"
 KILLED_BUILD = """
 import os
 import time
@@ -216,27 +220,43 @@ def test_posix_liveness_reads_the_answer_of_kill(
 ) -> None:
     """The POSIX branch on any platform, `os.kill` faked: no such process is dead, a refused signal is another user's
     live process, no exception a live one."""
-    pid = 4242
 
     def kill(target: int, number: int) -> None:
-        assert (target, number) == (pid, 0)
+        assert (target, number) == (FAKE_PID, 0)
         if answer is not None:
             raise answer
 
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "linux")
         patch.setattr("dare.atomic.os.kill", kill)
-        found = atomic._process_alive(pid)
+        found = atomic._process_alive(FAKE_PID)
     assert found is alive
 
 
 def test_a_failed_exit_code_query_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows only: a failed `GetExitCodeProcess` raises the `ctypes.WinError`, never a liveness answer."""
     if sys.platform != "win32":
-        pytest.skip("the Win32 process check runs on Windows only")
+        pytest.skip(WINDOWS_ONLY)
     monkeypatch.setattr(atomic.kernel32, "GetExitCodeProcess", lambda handle, code: 0)
     with pytest.raises(OSError):
         atomic._process_alive(os.getpid())
+
+
+@pytest.mark.parametrize(("error", "alive"), [(atomic.ERROR_INVALID_PARAMETER, False), (ERROR_ACCESS_DENIED, True)])
+def test_a_process_that_cannot_be_opened_is_dead_only_when_no_process_holds_its_id(
+    error: int, alive: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows only: `OpenProcess` faked to fail with `error`. A Python callable makes no foreign call, so the fake
+    sets the last-error copy ctypes reads; a null handle is `None`."""
+    if sys.platform != "win32":
+        pytest.skip(WINDOWS_ONLY)
+
+    def refuse(access: int, inherit: bool, target: int) -> None:
+        assert (access, inherit, target) == (atomic.PROCESS_QUERY_LIMITED_INFORMATION, False, FAKE_PID)
+        ctypes.set_last_error(error)
+
+    monkeypatch.setattr(atomic.kernel32, "OpenProcess", refuse)
+    assert atomic._process_alive(FAKE_PID) is alive
 
 
 @pytest.fixture

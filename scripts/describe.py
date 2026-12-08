@@ -2,7 +2,8 @@
 
     python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml [--rows 5]
         [--no-count]
-    python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs [--no-count]
+    python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs [--rows 5]
+        [--no-count]
 
 Without `--outputs`: the data contract with units, the files the configured reader resolves, the first rows and the
 row count streamed through the reader. With `--outputs`: the Preprocessing report of the run this configuration

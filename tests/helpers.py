@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import generate
 import numpy as np
 import pytest
 from numpy.typing import NDArray
@@ -18,7 +19,7 @@ from dare.schema import Workflow
 from dare.storage import DATA_DIR
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-FORMATS = ("hdf5", "root", "parquet", "arrow", "csv", "jsonl", "npy")
+FORMATS = generate.FORMATS
 
 type LoadExample = Callable[..., Workflow]
 type ReadAll = Callable[[Reader], dict[str, NDArray[Any]]]
@@ -53,6 +54,12 @@ def task_keys(workflow: Workflow) -> tuple[str, str]:
     """The Reading and the Preprocessing key of `workflow`'s DAG, as its tasks compute them."""
     root = tasks.root_task(workflow)
     return root.requires().key, root.key
+
+
+def one_second_later(path: Path) -> None:
+    """Move the file's modification time one second later (file systems store times coarser than 1 ns)."""
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
 
 
 def another_process_publishes(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:

@@ -30,13 +30,6 @@ def stream(batches: Generator[Batch, None, None], batch_rows: int, prefetch: int
     return Prefetcher(rebatch(batches, batch_rows), prefetch)
 
 
-@dataclass(frozen=True)
-class _End:
-    """The producer's last item: `None` after a clean end, else the exception that ended it."""
-
-    error: BaseException | None
-
-
 class Prefetcher:
     """Context manager and iterator over `source`; memory holds at most `prefetch` queued batches, one in production
     and one in use."""
@@ -137,6 +130,13 @@ class Prefetcher:
         while not isinstance(item, _End):
             item = self._queue.get_nowait()
         return item.error
+
+
+@dataclass(frozen=True)
+class _End:
+    """The producer's last item: `None` after a clean end, else the exception that ended it."""
+
+    error: BaseException | None
 
 
 def _raise_or_attach(failure: BaseException, propagating: BaseException | None, message: str) -> None:

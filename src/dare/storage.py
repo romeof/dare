@@ -1,9 +1,10 @@
 """The intermediate store between the two tasks: the one module that names its format.
 
 Reading writes its batches here; Preprocessing checks the stored schema and reads the batches back through the
-registered reader of the same format. Callers pass a task directory and never name the files or their format. The
-batches are stored as part files of a bounded number of row groups: a Parquet footer holds the metadata of every row
-group in its file, and the writer keeps it until the file closes, so one file would make memory grow with the input.
+registered reader of the same format. The workflow passes a task directory and never names the files or their format;
+the measuring harness and the tests import `DATA_DIR` and `INTERMEDIATE_READER`. The batches are stored as part files
+of a bounded number of row groups: a Parquet footer holds the metadata of every row group in its file, and the writer
+keeps it until the file closes, so one file would make memory grow with the input.
 """
 
 from collections.abc import Iterable

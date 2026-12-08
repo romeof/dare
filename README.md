@@ -89,7 +89,7 @@ report and a manifest.
 
   A skipped task's line shows the reused output's recorded time and path.
 
-- **Tests:** `uv run pytest -q` runs 360 tests in about 40 s on the machine of [Performance](#performance), with 100 %
+- **Tests:** `uv run pytest -q` runs 365 tests in about 40 s on the machine of [Performance](#performance), with 100 %
   line coverage of the package on Windows (the Win32 process check runs only there); what each test module proves is in
   [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
@@ -166,7 +166,7 @@ at most that many batches ahead.
 | `src/dare/rules.py` | The three rule families and their report |
 | `src/dare/storage.py`, `atomic.py` | The intermediate's part files; all-or-nothing output directories |
 | `src/dare/keys.py`, `provenance.py` | Content-addressed output keys; the manifest |
-| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi; the Luigi tasks, the only module importing it |
+| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi; the Luigi tasks, the only module of the package importing it (`pipeline.py` drives it) |
 | `scripts/` | `generate.py` (the seeded example data), `describe.py` (inspect inputs or outputs), `benchmark.py` |
 
 ```
@@ -194,7 +194,7 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 | Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a change of an input's path, size or modification time never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
 | Measured streaming ([ADR 0005](docs/adr/0005-measured-streaming.md)) | Fixed-size batches and part files of bounded size keep memory flat for inputs larger than RAM; the producer thread and memory maps are used only where measured to help. | A per-batch overhead; small text-parser blocks cost some speed on large text files. |
 | Three rule families, output independent of the batch size ([ADR 0007](docs/adr/0007-preprocessing-rules.md)) | Missing-value, range and ordering rules vectorize on boolean masks and give the same result for any batch size. | No rule needing global statistics (outliers); the ordering rule loops over the keys present in each batch. |
-| Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi, and Luigi could be replaced by another scheduler. | One more layer between the tasks and their logic. |
+| Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi. | One more layer between the tasks and their logic; replacing Luigi changes the entry point too. |
 
 Every practice with its benefit, its cost and its file: [`docs/practices.md`](docs/practices.md).
 
@@ -207,8 +207,9 @@ Measured on an AMD Ryzen 7 7735HS (8 cores, 16 threads), 29.75 GiB RAM, NVMe SSD
 | Benchmark, `uv run python scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000` | 200,000 to 20 million | every default reader grew by at most 6.4 % across the 100x span, Reading by 7.0 % and Preprocessing by 7.2 % | Reading 1.8 s, Preprocessing 2.5 s at 20 million rows |
 | Larger than RAM (measured on the code before `3a2c075`), `uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2` | 1.5 billion (33.5 GiB decoded, 1.13x RAM) | Reading 138.5 MiB, Preprocessing 156.1 MiB: at most 18.5 % above their peaks at 20 million rows | Reading 551 s, Preprocessing 623 s |
 
-Peak memory includes the import baseline of about 87 MiB. The full tables, the method, the prefetch defaults and the
-four reader fixes the measurements forced are in [`docs/performance.md`](docs/performance.md), with the measured
+Peak memory includes the benchmark child's import baseline of about 87 MiB: the benchmark imports every format library
+through the generator. The full tables, the method, the prefetch defaults and the four reader fixes the measurements
+forced are in [`docs/performance.md`](docs/performance.md), with the measured
 [CSV parser block](docs/performance.md#csv-parser-block) and the [dictionary-free intermediate and lazy reader
 imports](docs/performance.md#dictionary-free-intermediate-and-lazy-reader-imports).
 

@@ -5,7 +5,6 @@ temporary directory and no thread."""
 import hashlib
 import json
 import math
-import os
 import shutil
 import threading
 from collections.abc import Generator, Iterable
@@ -15,7 +14,7 @@ from typing import Any, ClassVar
 import generate
 import numpy as np
 import pytest
-from helpers import LoadExample, ReadAll, Register, assert_same_arrays, stored_digest
+from helpers import LoadExample, ReadAll, Register, assert_same_arrays, one_second_later, stored_digest
 from numpy.typing import NDArray
 
 from dare import keys
@@ -220,7 +219,7 @@ def test_an_input_modified_after_its_fingerprint_fails_the_build(load_example: L
     dataset = workflow.dataset.model_copy(update={"source": str(source)})
     fingerprint = keys.input_fingerprint(dataset, workflow.reading)
     before = source.stat()
-    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+    one_second_later(source)
     after = source.stat()
     assert changed_input_error(dataset, workflow.reading, tmp_path / "reading", fingerprint) == (
         f"source={source.resolve()} batch=0 rows=0-?: the input changed during the run: size {before.st_size}, "

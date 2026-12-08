@@ -15,12 +15,6 @@ from dare.readers.base import SingleFileReader
 from dare.schema import Column, Frozen
 
 
-def arrow_schema(columns: tuple[Column, ...]) -> pa.Schema:
-    """The contract as an Arrow schema, derived from the NumPy dtypes. Every field is nullable (pyarrow's default),
-    so no library enforces nullability: `ArrowReader._to_arrays` is the one null check."""
-    return pa.schema([pa.field(column.name, pa.from_numpy_dtype(column.numpy_dtype)) for column in columns])
-
-
 class BlockOptions(Frozen):
     """Bytes parsed per block by a streaming text reader."""
 
@@ -57,6 +51,12 @@ class ArrowReader(SingleFileReader):
             zero_copy = data.null_count == 0 and not pa.types.is_boolean(data.type)
             arrays[column.name] = data.to_numpy(zero_copy_only=zero_copy)
         return arrays
+
+
+def arrow_schema(columns: tuple[Column, ...]) -> pa.Schema:
+    """The contract as an Arrow schema, derived from the NumPy dtypes. Every field is nullable (pyarrow's default),
+    so no library enforces nullability: `ArrowReader._to_arrays` is the one null check."""
+    return pa.schema([pa.field(column.name, pa.from_numpy_dtype(column.numpy_dtype)) for column in columns])
 
 
 def coalesce(batches: Iterable[Any], rows: int) -> Generator[Any, None, None]:

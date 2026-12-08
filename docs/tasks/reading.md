@@ -84,7 +84,7 @@ Every key is validated at startup; an unknown key is refused.
 
 | Parameter | Meaning | Type | Default | Allowed |
 |---|---|---|---|---|
-| `dataset.reader` | registered reader name | string | required | `hdf5`, `root`, `parquet`, `arrow`, `csv`, `jsonl`, `npy` |
+| `dataset.reader` | registered reader name | string | required | the built-ins `hdf5`, `root`, `parquet`, `arrow`, `csv`, `jsonl`, `npy`, or a registered plugin's name |
 | `dataset.source` | the reader's source string: a file, a directory of Parquet part files, or the directory of an NPY dataset | string | required | a source naming at least one file |
 | `dataset.options` | the reader's own options, below; `parquet` takes none | mapping | empty | the reader's own keys |
 | `dataset.options.group` | hdf5: the group holding one dataset per column | string | `/` | a group of the file |

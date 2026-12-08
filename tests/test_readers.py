@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 from dare.errors import ContractError, Location, ReaderError
 from dare.readers import REGISTRY, Reader, base, build_reader
 from dare.readers.hdf5 import Hdf5Reader
+from dare.readers.registry import BUILTIN_MODULES
 from dare.schema import Column, DatasetSection, Dtype, Role
 
 OPTIONS: dict[str, dict[str, Any]] = {"hdf5": {"group": generate.GROUP}, "root": {"tree": generate.TREE}}
@@ -78,8 +79,6 @@ def test_example_loads_through_its_shipped_overlay(fmt: str, load_example: LoadE
 
 def test_every_builtin_registers_from_its_module() -> None:
     """Each built-in's registry line names the module whose import registers it under that name."""
-    from dare.readers.registry import BUILTIN_MODULES
-
     for name, module in BUILTIN_MODULES.items():
         importlib.import_module(module)
         assert REGISTRY[name].__module__ == module

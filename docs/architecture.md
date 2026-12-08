@@ -38,7 +38,7 @@ at most that many batches ahead; with 0 both run in the calling thread.
 | `src/dare/keys.py` | content-addressed keys and target paths |
 | `src/dare/provenance.py` | the manifest |
 | `src/dare/stages.py` | the task logic, free of Luigi |
-| `src/dare/tasks.py` | the Luigi tasks: the only module importing luigi |
+| `src/dare/tasks.py` | the Luigi tasks: the only module of the package importing luigi (the entry point `pipeline.py` drives it) |
 | `src/dare/logconfig.py` | one root handler on stderr, text or JSON; Luigi's loggers by name |
 | `src/dare/errors.py`, `src/dare/constants.py` | the exception hierarchy, its locations and the one-line error text; named constants |
 | `scripts/generate.py` | the seeded example dataset in every format, written in a temporary folder first, then moved into place file by file |
@@ -47,9 +47,11 @@ at most that many batches ahead; with 0 both run in the calling thread.
 
 ## Boundaries
 
-- Outside `src/dare/readers/`, no module names a format or imports a format library, except `src/dare/storage.py` for
-  the intermediate (`tests/test_boundaries.py`).
-- Only `src/dare/tasks.py` imports luigi; readers, the contract, the rules and the stages are tested without it.
+- No workflow module (`pipeline.py`, `src/dare/`) outside `src/dare/readers/` names a format or imports a format
+  library, except `src/dare/storage.py` for the intermediate (`tests/test_boundaries.py`); the scripts lie outside this
+  boundary (`scripts/generate.py` writes every format).
+- Within `src/dare/`, only `tasks.py` imports luigi; the entry point `pipeline.py` drives it (its configuration,
+  `luigi.build`, the DAG walk, the run summary); readers, the contract, the rules and the stages are tested without it.
 - Every error DARE raises on purpose derives from `DareError`; an entry point reports one outside a task as a single
   located line and exits with code 1.
 

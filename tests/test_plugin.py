@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 
 import pipeline
 from dare.constants import REPORT_FILE
+from dare.errors import ConfigError
 from dare.readers import build_reader, register_reader
 from dare.readers.base import SingleFileReader, require_columns
 from dare.schema import Column, DatasetSection, Dtype, Role
@@ -116,6 +117,13 @@ def test_registration_refuses_a_duplicate_plugin_name(register: Register) -> Non
     register(type("First", (_Minimal,), {"name": "twice"}))
     with pytest.raises(ValueError, match="'twice' is already registered by First"):
         register(type("Second", (_Minimal,), {"name": "twice"}))
+
+
+def test_the_unknown_reader_message_lists_a_registered_plugin(register: Register) -> None:
+    register(type("Plugin", (_Minimal,), {"name": "plugin"}))
+    columns = (Column(name="time_ns", dtype=Dtype.INT64, role=Role.TIME),)
+    with pytest.raises(ConfigError, match="registered readers: .*plugin"):
+        build_reader(DatasetSection(reader="absent", source="absent", columns=columns), 1)
 
 
 @pytest.mark.parametrize("errors", [[ValueError], (ValueError, Exception), (BaseException,), ("ValueError",)])

@@ -22,8 +22,9 @@ uv run python scripts/benchmark.py --data <bench-dir> --scales 10 100 1000 --bat
   runs on the HDF5 input; Preprocessing on the output of one Reading cell. Every cell runs at prefetch 0 and 2.
 - **Processes.** Every cell runs in a fresh child process: the peak only grows within a process, so one process per
   cell is the only exact measure. Wall time covers the cell's work, not its imports. Peak RSS is the process's own peak
-  (Windows `PeakWorkingSetSize`, Linux `VmHWM`), so it includes the import baseline of about 87 MiB. Every cell
-  is bounded at 3,600 s, above the slowest measured cell (622.8 s, [Larger than RAM](#larger-than-ram)).
+  (Windows `PeakWorkingSetSize`, Linux `VmHWM`), so it includes the benchmark child's import baseline of about 87 MiB
+  (`scripts/benchmark.py` imports every format library through `scripts/generate.py`). Every cell is bounded at
+  3,600 s, above the slowest measured cell (622.8 s, [Larger than RAM](#larger-than-ram)).
 - **File cache.** Before the timed cells of an input, one untimed read warms the cache; the prefetch order alternates
   between inputs, so cache state cannot favour one depth.
 - **One benchmark run per `--data` directory.** The generated inputs and the task targets reuse fixed names under it,

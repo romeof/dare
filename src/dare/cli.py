@@ -2,8 +2,9 @@
 
 import argparse
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from types import TracebackType
 
 from dare import logconfig
 from dare.config import load_workflow
@@ -44,19 +45,12 @@ def start(args: argparse.Namespace) -> Workflow:
     return workflow
 
 
-def exit_on_error() -> "_ExitOnError":
+@contextmanager
+def exit_on_error() -> Iterator[None]:
     """The boundary of an entry point: a `DareError` becomes one located ERROR line and exit code 1, without a
     traceback; every other exception propagates."""
-    return _ExitOnError()
-
-
-class _ExitOnError:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(
-        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
-    ) -> None:
-        if isinstance(exc, DareError):
-            logger.error("%s", exc)
-            raise SystemExit(1) from exc
+    try:
+        yield
+    except DareError as exc:
+        logger.error("%s", exc)
+        raise SystemExit(1) from exc

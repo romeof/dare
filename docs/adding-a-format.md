@@ -111,5 +111,21 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
    uv run ruff check .
    ```
 
+The reader module, its registry line and its test make a new format work and tested. Beyond them, every built-in,
+logfmt included, is listed in `docs/tasks/reading.md`: among the allowed values of `dataset.reader`, with a row per
+option it takes. The distinctive words naming it or its library, if it has one, join the boundary test's vocabulary,
+`FORMAT_WORDS` in `tests/test_boundaries.py`: without them, that test misses an import of the format's module or
+library in a workflow module, since its check of reader names reads string literals only. A common word stays out, as
+`root` does, for which `uproot` and `ttree` stand: as a word, `root` would also match the DAG's root, the outputs root
+and the root logger, and fail the test.
+
+A built-in that also ships example data, as the seven initial readers do, touches `scripts/generate.py` (`FILES`, a
+writer function and its `WRITERS` entry), an overlay `configs/formats/<name>.yaml`, `data/example/` with its
+`SHA256SUMS` (a full scale-1 generator run rewrites both), and the documents that name or count the example formats,
+such as `docs/formats.md`, the README and `docs/testing.md`. The tests that run over every example format take that
+list from the generator, so `tests/helpers.py` needs no edit and they run the new format; where `tests/test_readers.py`
+branches per format, a format that behaves differently needs a branch of its own, for example for reader options
+(`OPTIONS`), a missing column (`test_missing_column`), or a cut or foreign file (`truncated`, `foreign`).
+
 The workflow, the data contract and Preprocessing are unchanged: `pipeline.py` reads the new format through its
 registered name. A production reader would hand parsing to a library rather than loop over lines in Python.

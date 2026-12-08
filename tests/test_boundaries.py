@@ -1,6 +1,6 @@
 """Boundaries (criteria 1 and 14): outside the reader layer the workflow names no reader and no format library, except
-the one module that stores the intermediate; importing the reader package loads no format library; only the task
-module imports luigi."""
+the one module that stores the intermediate; importing the reader package loads no format library; within the package,
+only the task module imports luigi."""
 
 import ast
 import re
@@ -11,7 +11,7 @@ from pathlib import Path
 from helpers import REPO_ROOT
 
 from dare import storage
-from dare.readers import REGISTRY
+from dare.readers import reader_names
 
 ALLOWED = Path("src/dare/storage.py")  # the one module allowed to name the intermediate's format
 CHILD_TIMEOUT_S = 60  # the bound on the child interpreter that imports the reader package
@@ -44,8 +44,6 @@ def test_scanned_files_are_the_workflow_files() -> None:
 
 def test_no_string_literal_names_a_registered_reader() -> None:
     """Every reader name, a built-in's loaded or not."""
-    from dare.readers import reader_names
-
     names = set(reader_names())
     assert len(names) >= 7
     for path in workflow_files():
@@ -63,7 +61,8 @@ def test_format_words_and_calls_appear_only_in_the_intermediate_module() -> None
 
 
 def test_the_intermediate_reader_is_registered() -> None:
-    assert storage.INTERMEDIATE_READER in REGISTRY
+    """Every reader name, a built-in's loaded or not, so neither `storage`'s imports nor an earlier test decides it."""
+    assert storage.INTERMEDIATE_READER in reader_names()
 
 
 def test_importing_the_reader_package_loads_no_format_library() -> None:

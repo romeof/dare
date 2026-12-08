@@ -10,9 +10,11 @@ import luigi
 import numpy as np
 import numpy.lib.format
 import pytest
-from helpers import LoadExample, ReadAll, task_keys
+from helpers import LoadExample, ReadAll, one_second_later, task_keys
 
 import pipeline
+from dare.errors import ReaderError
+from dare.keys import preprocessing_key
 from dare.provenance import read_manifest
 from dare.schema import DatasetSection, PreprocessingSection, RangeRule, Workflow
 from dare.storage import open_intermediate
@@ -88,7 +90,7 @@ def test_input_size_and_mtime_change_both_keys(workflow: Workflow) -> None:
     source = Path(workflow.dataset.source)
     keys = [task_keys(workflow)]
     stat = source.stat()
-    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    one_second_later(source)
     keys.append(task_keys(workflow))
     with source.open("ab") as file:
         file.write(b"\0")
@@ -137,12 +139,30 @@ def test_rebuild_in_process_after_the_input_changes_uses_a_new_key(workflow: Wor
     """Luigi caches task instances per process; `root_task` clears that cache, so the second build recomputes the
     input fingerprint instead of reusing the key memoized by the first build's instance."""
     reading_dir, _ = build(workflow)
-    source = Path(workflow.dataset.source)
-    stat = source.stat()
-    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    one_second_later(Path(workflow.dataset.source))
     new_reading, _ = build(workflow)
     assert new_reading != reading_dir
     assert read_manifest(new_reading).key == new_reading.name
+
+
+def test_reading_checks_the_inputs_against_the_fingerprint_its_key_hashed(workflow: Workflow) -> None:
+    reading = root_task(workflow).requires()
+    target = Path(reading.output().path)  # the key, and with it the fingerprint, is taken here
+    one_second_later(Path(workflow.dataset.source))
+    with pytest.raises(ReaderError, match="the input changed during the run"):
+        reading.run()
+    assert not target.exists()
+
+
+def test_the_preprocessing_target_derives_from_the_reading_key(workflow: Workflow) -> None:
+    """The input changes before and after Reading takes its key, so a Preprocessing key hashing a stat pass of its
+    own, taken earlier or later, differs from the one derived from Reading's."""
+    root = root_task(workflow)
+    source = Path(workflow.dataset.source)
+    one_second_later(source)
+    reading = Path(root.requires().output().path)
+    one_second_later(source)
+    assert Path(root.output().path).name == preprocessing_key(reading.name, workflow.preprocessing)
 
 
 def test_section_parameter_round_trips_infinite_and_exact_int_bounds() -> None:
