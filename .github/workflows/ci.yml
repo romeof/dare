@@ -27,13 +27,13 @@ jobs:
       - name: Install
         run: uv sync --locked
       - name: Inspect data
-        run: uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
+        run: uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
       - name: Run
         run: uv run python pipeline.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
       - name: Test
         run: uv run pytest -q
       - name: Inspect outputs
-        run: uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
+        run: uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
       - name: Lint
         run: uv run ruff check .
       - name: Format

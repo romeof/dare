@@ -13,8 +13,8 @@ flowchart LR
     end
     dag --> luigi
     input[("input<br/>any registered format")] --> reading
-    reading --> out1[("outputs/reading/&lt;key&gt;/<br/>data.parquet/ (part files), manifest.json")]
-    preprocessing --> out2[("outputs/preprocessing/&lt;key&gt;/<br/>data.parquet/ (part files), report.json, manifest.json")]
+    reading --> out1[("data/output/reading/&lt;key&gt;/<br/>data.parquet/ (part files), manifest.json")]
+    preprocessing --> out2[("data/output/preprocessing/&lt;key&gt;/<br/>data.parquet/ (part files), report.json, manifest.json")]
 ```
 
 Each stage is one producer and one consumer: the producer reads and validates batches (the reader and the data
@@ -26,7 +26,7 @@ at most that many batches ahead; with 0 both run in the calling thread.
 | Module | Role |
 |---|---|
 | `pipeline.py` | entry point: configuration, the DAG, the pre-build pass (`--force`), `luigi.build`, the run summary |
-| `src/dare/cli.py` | arguments, startup and the error boundary shared by `pipeline.py` and `scripts/describe.py` |
+| `src/dare/cli.py` | arguments, startup and the error boundary shared by `pipeline.py` and `dev/scripts/describe.py` |
 | `src/dare/config.py` | YAML loading, overlay merge, `--set`, validation; errors name their source (a file, `--set` or the merged config) and, when a key is at fault, its dotted path |
 | `src/dare/schema.py` | Pydantic models of every section, the dtype map, cross-field checks, the content hash |
 | `src/dare/contract.py` | `Batch` and `validate_batch`, the data contract |
@@ -41,15 +41,15 @@ at most that many batches ahead; with 0 both run in the calling thread.
 | `src/dare/tasks.py` | the Luigi tasks: the only module of the package importing luigi (the entry point `pipeline.py` drives it) |
 | `src/dare/logconfig.py` | one root handler on stderr, text or JSON; Luigi's loggers by name |
 | `src/dare/errors.py`, `src/dare/constants.py` | the exception hierarchy, its locations and the one-line error text; named constants |
-| `scripts/generate.py` | the seeded example dataset in every format, written in a temporary folder first, then moved into place file by file |
-| `scripts/describe.py` | inspect inputs or outputs |
-| `scripts/benchmark.py` | wall time and peak memory per reader and per task, one process per cell |
+| `dev/scripts/generate.py` | the seeded example dataset in every format, written in a temporary folder first, then moved into place file by file |
+| `dev/scripts/describe.py` | inspect inputs or outputs |
+| `dev/scripts/benchmark.py` | wall time and peak memory per reader and per task, one process per cell |
 
 ## Boundaries
 
 - No workflow module (`pipeline.py`, `src/dare/`) outside `src/dare/readers/` names a format or imports a format
-  library, except `src/dare/storage.py` for the intermediate (`tests/test_boundaries.py`); the scripts lie outside this
-  boundary (`scripts/generate.py` writes every format).
+  library, except `src/dare/storage.py` for the intermediate (`dev/tests/test_boundaries.py`); the scripts lie outside this
+  boundary (`dev/scripts/generate.py` writes every format).
 - Within `src/dare/`, only `tasks.py` imports luigi; the entry point `pipeline.py` drives it (its configuration,
   `luigi.build`, the DAG walk, the run summary); readers, the contract, the rules and the stages are tested without it.
 - Every error DARE raises on purpose derives from `DareError`; an entry point reports one outside a task as a single

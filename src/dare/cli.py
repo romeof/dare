@@ -1,4 +1,4 @@
-"""The entry-point layer shared by `pipeline.py` and `scripts/describe.py`: arguments, startup, the error boundary."""
+"""The entry-point layer shared by `pipeline.py` and `dev/scripts/describe.py`: arguments, startup, error boundary."""
 
 import argparse
 import logging

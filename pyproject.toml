@@ -43,7 +43,7 @@ select = ["E", "F", "I", "B", "UP", "RET", "SIM", "T20"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "scripts", "pipeline.py"]
+files = ["src", "dev/tests", "dev/scripts", "pipeline.py"]
 # luigi ships partial types (py.typed, but untyped functions such as build, LocalTarget and Task.complete): calls into
 # luigi alone are exempt from disallow_untyped_calls, including luigi's methods reached through DARE's task base.
 untyped_calls_exclude = ["luigi", "dare.tasks.DareTask"]
@@ -62,8 +62,8 @@ module = ["dare.tasks", "test_tasks"]
 disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = [".", "scripts"]
+testpaths = ["dev/tests"]
+pythonpath = [".", "dev/scripts"]
 addopts = "--cov=dare --cov-report=term"
 # luigi warns at import that range-task autoloading, which DARE never uses, will stop being its default.
 filterwarnings = ['ignore:\s*Autoloading range tasks by default has been deprecated:DeprecationWarning']

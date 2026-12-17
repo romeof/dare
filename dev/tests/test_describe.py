@@ -1,4 +1,4 @@
-"""`scripts/describe.py` (criterion 17): the input with its contract, units and streamed row count; the outputs of a
+"""`dev/scripts/describe.py` (criterion 17): the input with its contract, units and streamed row count; the outputs of a
 run, and the located error before the run exists or for a report that is not a JSON object; `--no-count`, which shows
 the head and stops the stream early, reading no stored unit past the head's, whatever the prefetch."""
 

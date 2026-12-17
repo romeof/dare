@@ -46,10 +46,10 @@ $env:Path = "$HOME\.local\bin;$env:Path"
 git clone https://github.com/romeof/dare.git
 cd dare
 uv sync --locked
-uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
+uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
 uv run python pipeline.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
 uv run pytest -q
-uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
+uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
 ```
 
 **Linux (bash):**
@@ -60,14 +60,14 @@ source $HOME/.local/bin/env
 git clone https://github.com/romeof/dare.git
 cd dare
 uv sync --locked
-uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
+uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
 uv run python pipeline.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml
 uv run pytest -q
-uv run python scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
+uv run python dev/scripts/describe.py --config configs/workflow.yaml --overlay configs/formats/hdf5.yaml --outputs
 ```
 
 The second line of each block makes the freshly installed `uv` visible to the same shell. The example run reads 2,000
-rows and keeps 1,992; `outputs/` (ignored by git) receives `outputs/<task>/<key>/` with the data, the Preprocessing
+rows and keeps 1,992; `data/output/` (ignored by git) receives `data/output/<task>/<key>/` with the data, the Preprocessing
 report and a manifest.
 
 - **Other formats:** swap the overlay, e.g. `--overlay configs/formats/parquet.yaml`; all seven give identical results.
@@ -79,8 +79,8 @@ report and a manifest.
   second run skips both tasks; the third skips Reading and reruns only Preprocessing:
 
   ```
-  INFO pipeline: Reading ran: 0.120 s, 2000 -> 2000 rows, outputs\reading\…
-  INFO pipeline: Preprocessing ran: 0.101 s, 2000 -> 1992 rows, outputs\preprocessing\…
+  INFO pipeline: Reading ran: 0.120 s, 2000 -> 2000 rows, data\output\reading\…
+  INFO pipeline: Preprocessing ran: 0.101 s, 2000 -> 1992 rows, data\output\preprocessing\…
   INFO pipeline: Reading skipped: …
   INFO pipeline: Preprocessing skipped: …
   INFO pipeline: Reading skipped: …
@@ -148,7 +148,7 @@ flowchart LR
         preprocessing["Preprocessing<br/>rules → report"]
         reading -- "intermediate<br/>(Parquet part files)" --> preprocessing
     end
-    preprocessing --> out[("outputs/preprocessing/&lt;key&gt;/<br/>data, report.json, manifest.json")]
+    preprocessing --> out[("data/output/preprocessing/&lt;key&gt;/<br/>data, report.json, manifest.json")]
 ```
 
 Each step is one producer and one consumer: the producer reads and validates batches (the reader and the data
@@ -167,18 +167,18 @@ at most that many batches ahead.
 | `src/dare/storage.py`, `atomic.py` | The intermediate's part files; all-or-nothing output directories |
 | `src/dare/keys.py`, `provenance.py` | Content-addressed output keys; the manifest |
 | `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi; the Luigi tasks, the only module of the package importing it (`pipeline.py` drives it) |
-| `scripts/` | `generate.py` (the seeded example data), `describe.py` (inspect inputs or outputs), `benchmark.py` |
+| `dev/scripts/` | `generate.py` (the seeded example data), `describe.py` (inspect inputs or outputs), `benchmark.py` |
 
 ```
 .github/workflows/ci.yml   CI: the commands above, lint, format and types on Windows and Linux
 configs/                   workflow definition, one overlay per format, a demo overlay
 data/example/              the example dataset in seven formats, with SHA256SUMS
+dev/scripts/               data generator, inspector, benchmark
+dev/tests/                 one module per boundary
 docs/                      architecture, decision records (adr/), one page per task (tasks/), performance,
                            practices, testing, adding a format
 pipeline.py                entry point
-scripts/                   data generator, inspector, benchmark
 src/dare/                  the package; readers/ holds one module per format
-tests/                     one module per boundary
 pyproject.toml, uv.lock    project metadata and the locked environment
 ```
 
@@ -204,8 +204,8 @@ Measured on an AMD Ryzen 7 7735HS (8 cores, 16 threads), 29.75 GiB RAM, NVMe SSD
 
 | Run | Rows | Peak memory | Wall time |
 |---|---:|---|---|
-| Benchmark, `uv run python scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000` | 200,000 to 20 million | every default reader grew by at most 6.4 % across the 100x span, Reading by 7.0 % and Preprocessing by 7.2 % | Reading 1.8 s, Preprocessing 2.5 s at 20 million rows |
-| Larger than RAM (measured on the code before `3a2c075`), `uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2` | 1.5 billion (33.5 GiB decoded, 1.13x RAM) | Reading 138.5 MiB, Preprocessing 156.1 MiB: at most 18.5 % above their peaks at 20 million rows | Reading 551 s, Preprocessing 623 s |
+| Benchmark, `uv run python dev/scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000` | 200,000 to 20 million | every default reader grew by at most 6.4 % across the 100x span, Reading by 7.0 % and Preprocessing by 7.2 % | Reading 1.8 s, Preprocessing 2.5 s at 20 million rows |
+| Larger than RAM (measured on the code before `3a2c075`), `uv run python dev/scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2` | 1.5 billion (33.5 GiB decoded, 1.13x RAM) | Reading 138.5 MiB, Preprocessing 156.1 MiB: at most 18.5 % above their peaks at 20 million rows | Reading 551 s, Preprocessing 623 s |
 
 Peak memory includes the benchmark child's import baseline of about 87 MiB: the benchmark imports every format library
 through the generator. The full tables, the method, the prefetch defaults and the four reader fixes the measurements
@@ -229,7 +229,7 @@ imports](docs/performance.md#dictionary-free-intermediate-and-lazy-reader-import
 - [uv](https://docs.astral.sh/uv/), [pytest](https://docs.pytest.org/), [ruff](https://docs.astral.sh/ruff/),
   [mypy](https://mypy-lang.org/): environment, tests, lint and types.
 
-**Data:** synthetic only. `scripts/generate.py` writes a sensor-style dataset (time, key and three float channels, with
+**Data:** synthetic only. `dev/scripts/generate.py` writes a sensor-style dataset (time, key and three float channels, with
 planted missing values, out-of-range values and duplicates) from a fixed seed; no external data source is used. The
 seven example files, their readers and why these formats were chosen: [`docs/formats.md`](docs/formats.md).
 

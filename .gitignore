@@ -8,7 +8,7 @@ __pycache__/
 htmlcov/
 
 # Generated outputs (pipeline runs, benchmark data)
-outputs/
+data/output/
 bench/
 
 # Generated text output; tracked text documents are .md

@@ -25,7 +25,7 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
   (`src/dare/storage.py`). The parts are dictionary-free, integers delta-encoded, floats byte-stream-split and bools
   plain, since near-unique values do not compress through a dictionary; every page carries a checksum that the reader
   verifies, since a value damaged in these encodings would otherwise decode silently wrong, which
-  `tests/test_storage.py` pins.
+  `dev/tests/test_storage.py` pins.
 - `pipeline.py --force` removes the requested tasks' targets, downstream first, each moved aside in one step and then
   deleted, so a failed removal never leaves a partial target.
 - Each build starts from fresh task instances: Luigi caches instances per process, and a memoized key could otherwise

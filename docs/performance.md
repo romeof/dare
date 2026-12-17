@@ -5,14 +5,14 @@ CPython 3.13.18, with the locked environment. The commands, with a data director
 the batches ([Many batches](#many-batches)):
 
 ```
-uv run python scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000
-uv run python scripts/benchmark.py --data <bench-dir> --scales 10 100 1000 --batch-rows 64
+uv run python dev/scripts/benchmark.py --data <bench-dir> --scales 100 1000 10000
+uv run python dev/scripts/benchmark.py --data <bench-dir> --scales 10 100 1000 --batch-rows 64
 ```
 
 ## Method
 
 - **Input.** The example dataset at scale k: k blocks of 2,000 rows (24 bytes per row decoded: int64 time, int32 key,
-  three float32 channels), written by `scripts/generate.py` in chunks of 64,000 rows, in all seven formats; the Parquet
+  three float32 channels), written by `dev/scripts/generate.py` in chunks of 64,000 rows, in all seven formats; the Parquet
   input with the intermediate's writer settings (no dictionary, integers delta-encoded, floats byte-stream-split, a
   checksum on every page). Scale 10,000 is 20 million rows, 457.8 MiB decoded, 4.7 GiB of files, 171.0 MiB of them
   the Parquet input; scale 100 is 47.9 MiB of files and scale 1,000 478.3 MiB. Above 256 chunks (scale 8,192) the
@@ -23,7 +23,7 @@ uv run python scripts/benchmark.py --data <bench-dir> --scales 10 100 1000 --bat
 - **Processes.** Every cell runs in a fresh child process: the peak only grows within a process, so one process per
   cell is the only exact measure. Wall time covers the cell's work, not its imports. Peak RSS is the process's own peak
   (Windows `PeakWorkingSetSize`, Linux `VmHWM`), so it includes the benchmark child's import baseline of about 87 MiB
-  (`scripts/benchmark.py` imports every format library through `scripts/generate.py`). Every cell is bounded at
+  (`dev/scripts/benchmark.py` imports every format library through `dev/scripts/generate.py`). Every cell is bounded at
   3,600 s, above the slowest measured cell (622.8 s, [Larger than RAM](#larger-than-ram)).
 - **File cache.** Before the timed cells of an input, one untimed read warms the cache; the prefetch order alternates
   between inputs, so cache state cannot favour one depth.
@@ -220,7 +220,7 @@ beside, never pooled. Measured (medians of the twelve runs per depth):
 | Preprocessing | 2.809 s | 2.496 s | 2 (pooled median lead 11.5 %) |
 
 Each series runs the benchmark's own child at scale 10,000, the depths alternating and a fresh `--target` per run
-(`scripts/benchmark.py --measure reading --format hdf5 --input <bench-dir>/scale-10000/sensors.h5 --depth 0`, then
+(`dev/scripts/benchmark.py --measure reading --format hdf5 --input <bench-dir>/scale-10000/sensors.h5 --depth 0`, then
 `--depth 2`; Preprocessing with `--measure preprocessing --format parquet --input <bench-dir>/scale-10000/reading-2`),
 the first series starting at depth 0 and the second at depth 2. Median leads per series: Reading 39.1 % and 39.7 %,
 Preprocessing 10.5 % and 12.0 %. Earlier Preprocessing series, all on the previous intermediate writer (dictionary
@@ -274,7 +274,7 @@ does. Its peaks also spread more from run to run: 121.9 to 137.1 MiB at scale 10
 the 64 KiB block. It is faster: at scale 10,000 by 6.9 % at prefetch 0 (all eight paired rounds faster) and by 3.9 %
 at prefetch 2 (two rounds slower, below the 5 % claim threshold), for 17.6 to 20.5 MiB more peak memory.
 
-Method: `scripts/benchmark.py --measure reader --format csv --input <bench-dir>/scale-<k>/sensors.csv --depth <d>
+Method: `dev/scripts/benchmark.py --measure reader --format csv --input <bench-dir>/scale-<k>/sensors.csv --depth <d>
 --option block_size=<bytes>`, both blocks set explicitly; eight runs per cell in balanced alternating order (64 KiB
 then 256 KiB, then the reverse), the input warm-read before each block of runs.
 
@@ -335,7 +335,7 @@ Both versions' outputs hold equal values, and their Preprocessing reports are by
 under 5 % of either task's wall (eight paired rounds on the current code, with against without: Reading 1.814 against
 1.785 s, Preprocessing 2.538 against 2.480 s) and 36,314 bytes (0.02 %) of Reading's output.
 
-Method: both tasks at prefetch 2 through each version's own `scripts/benchmark.py --measure reading --format hdf5
+Method: both tasks at prefetch 2 through each version's own `benchmark.py --measure reading --format hdf5
 --input <bench-dir>/scale-10000/sensors.h5`, then `--measure preprocessing --format parquet` on that version's Reading
 output; four rounds, the versions alternating, every round agreeing; times and peaks are medians, a change the median
 of the rounds' paired changes, and the output's size is one run's.
@@ -355,7 +355,7 @@ input that cannot fit in memory: scale 750,000, 1.5 billion rows, 33.5 GiB decod
 29.75 GiB of RAM, at prefetch 2 (about 120 GB of temporary disk):
 
 ```
-uv run python scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2
+uv run python dev/scripts/benchmark.py --data <bench-dir> --scales 750000 --formats parquet --prefetch 2
 ```
 
 | Kind | Name | Rows | Wall (s) | Million rows/s | Peak RSS (MiB) | Peak at 20 million rows (MiB) | Ratio |
@@ -376,6 +376,6 @@ times the rows.
   larger `batch_rows`, which leaves an input's footer as it is, nor writing without column statistics, which saved
   about 3 % in a reader in the same measurement, bounds it.
 - **Page checksums.** The reader verifies the checksum of every page that carries one, and DARE writes one on every
-  page; a Parquet input written without checksums is read as before, unverified (`tests/test_readers.py`).
+  page; a Parquet input written without checksums is read as before, unverified (`dev/tests/test_readers.py`).
 - **One platform.** These numbers are from Windows; on Linux the benchmark reads `VmHWM` instead and has not been run
   here.

@@ -26,8 +26,8 @@ per column, and the first ten global row indices per rule.
 ## Consequences
 
 - The output is identical for any batch size: a dropped row's time is not above the maximum, and rows dropped earlier
-  never reach the ordering rule. `tests/test_stages.py` checks batch sizes 1, 7, 1,000 and whole;
-  `tests/test_rules.py` checks the ordering rule against a per-row reference over many keys.
+  never reach the ordering rule. `dev/tests/test_stages.py` checks batch sizes 1, 7, 1,000 and whole;
+  `dev/tests/test_rules.py` checks the ordering rule against a per-row reference over many keys.
 - State is one int64 maximum per key; times stay int64 throughout, since a float64 maximum would merge distinct
   nanosecond times.
 - Trade-off: the per-batch cost includes one Python iteration per key present in the batch; negligible for a few keys,

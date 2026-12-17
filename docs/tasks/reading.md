@@ -96,7 +96,7 @@ Every key is validated at startup; an unknown key is refused.
 | `dataset.columns[i].dtype` | the column's dtype | string | required | `int64`, `int32`, `float64`, `float32`, `bool` |
 | `dataset.columns[i].role` | what the column holds | string | required | `time`, `key`, `value` |
 | `dataset.columns[i].nullable` | whether NaN marks a missing value | bool | `false` | `true` on float columns only |
-| `dataset.columns[i].unit` | the unit, shown by `scripts/describe.py` | string | none | any |
+| `dataset.columns[i].unit` | the unit, shown by `dev/scripts/describe.py` | string | none | any |
 | `reading.batch_rows` | rows per batch and per row group | int | required | above 0 |
 | `reading.prefetch_batches` | batches read ahead by a producer thread; 0 reads in the calling thread | int | required | 0 or more |
 | `outputs.root` | the directory holding every task output | string | required | a path |

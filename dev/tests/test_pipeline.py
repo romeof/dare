@@ -60,7 +60,7 @@ def task_errors(caplog: pytest.LogCaptureFixture) -> list[BaseException]:
 
 
 def test_oracle_reruns_and_the_reuse_demo(repo_root: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """The report equals the oracle derived by hand from the generator's fixed defects (`scripts/generate.py`).
+    """The report equals the oracle derived by hand from the generator's fixed defects (`dev/scripts/generate.py`).
 
     The example holds one block of 2,000 rows; row r holds timestamp r // 4 of sensor r % 4, and every random value lies
     inside the range rules. Rules apply family by family (missing, range, ordering), in configuration order within a

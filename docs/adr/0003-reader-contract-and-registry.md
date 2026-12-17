@@ -25,7 +25,7 @@ one-file formats; the NPY reader reads a directory of files.
 ## Consequences
 
 - A new format is one module, one registry line and its test; the workflow, the contract and Preprocessing stay
-  unchanged. `tests/test_plugin.py` proves it with a reader for a format that exists only in the test.
+  unchanged. `dev/tests/test_plugin.py` proves it with a reader for a format that exists only in the test.
 - A format library missing from the environment fails at the first `build_reader` of its reader, as that library's
   `ImportError`, not when `dare.readers` is imported; under `uv run --locked` every library is installed.
 - Failures are located the same way for every format, and DARE's own errors are never mistaken for library errors.

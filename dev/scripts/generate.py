@@ -1,6 +1,6 @@
 """Write the canonical synthetic dataset in every example format.
 
-    python scripts/generate.py --out data/example [--scale 1] [--formats hdf5 root ...] [--seed 20261129]
+    python dev/scripts/generate.py --out data/example [--scale 1] [--formats hdf5 root ...] [--seed 20261129]
 
 The dataset is a multi-sensor time series: per base block of 2,000 rows, 500 one-second timestamps x 4 sensors, with
 values drawn inside the preprocessing bounds and defects injected at fixed rows (`VALUE_DEFECTS`, `TIME_DEFECTS`). At

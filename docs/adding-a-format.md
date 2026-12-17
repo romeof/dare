@@ -16,7 +16,7 @@ part files, the HDF5 reader a group of datasets, the ROOT reader the branches of
 ## Walkthrough
 
 A new format is one reader module, its one registry line, and its test. The worked example in this repository is
-[`tests/test_plugin.py`](../tests/test_plugin.py): a reader for a run-length text format that exists only in that
+[`dev/tests/test_plugin.py`](../dev/tests/test_plugin.py): a reader for a run-length text format that exists only in that
 test, registered there and run through `pipeline.py`. The walkthrough below adds a reader for
 [logfmt](https://brandur.org/logfmt), lines of `key=value` pairs.
 
@@ -71,7 +71,7 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
    "logfmt": "dare.readers.logfmt",
    ```
 
-3. Test it: create `tests/test_logfmt.py`, which writes the example dataset as logfmt and runs it through the whole
+3. Test it: create `dev/tests/test_logfmt.py`, which writes the example dataset as logfmt and runs it through the whole
    pipeline:
 
    ```python
@@ -84,7 +84,7 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
 
    import pipeline
 
-   CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+   CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 
 
    def test_logfmt_through_the_pipeline(tmp_path: Path) -> None:
@@ -106,7 +106,7 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
 4. Run it, then the whole suite and the lint:
 
    ```
-   uv run pytest tests/test_logfmt.py -q
+   uv run pytest dev/tests/test_logfmt.py -q
    uv run pytest -q
    uv run ruff check .
    ```
@@ -114,16 +114,16 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
 The reader module, its registry line and its test make a new format work and tested. Beyond them, every built-in,
 logfmt included, is listed in `docs/tasks/reading.md`: among the allowed values of `dataset.reader`, with a row per
 option it takes. The distinctive words naming it or its library, if it has one, join the boundary test's vocabulary,
-`FORMAT_WORDS` in `tests/test_boundaries.py`: without them, that test misses an import of the format's module or
+`FORMAT_WORDS` in `dev/tests/test_boundaries.py`: without them, that test misses an import of the format's module or
 library in a workflow module, since its check of reader names reads string literals only. A common word stays out, as
 `root` does, for which `uproot` and `ttree` stand: as a word, `root` would also match the DAG's root, the outputs root
 and the root logger, and fail the test.
 
-A built-in that also ships example data, as the seven initial readers do, touches `scripts/generate.py` (`FILES`, a
+A built-in that also ships example data, as the seven initial readers do, touches `dev/scripts/generate.py` (`FILES`, a
 writer function and its `WRITERS` entry), an overlay `configs/formats/<name>.yaml`, `data/example/` with its
 `SHA256SUMS` (a full scale-1 generator run rewrites both), and the documents that name or count the example formats,
 such as `docs/formats.md`, the README and `docs/testing.md`. The tests that run over every example format take that
-list from the generator, so `tests/helpers.py` needs no edit and they run the new format; where `tests/test_readers.py`
+list from the generator, so `dev/tests/helpers.py` needs no edit and they run the new format; where `dev/tests/test_readers.py`
 branches per format, a format that behaves differently needs a branch of its own, for example for reader options
 (`OPTIONS`), a missing column (`test_missing_column`), or a cut or foreign file (`truncated`, `foreign`).
 

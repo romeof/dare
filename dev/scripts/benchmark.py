@@ -1,6 +1,6 @@
 """Measure wall time and peak memory per reader and per task on scaled copies of the example dataset.
 
-    python scripts/benchmark.py --data <directory> --scales 100 1000 10000 [--formats ...] [--prefetch 0 2]
+    python dev/scripts/benchmark.py --data <directory> --scales 100 1000 10000 [--formats ...] [--prefetch 0 2]
         [--batch-rows N]
 
 For each scale the parent generates the inputs under `--data` (the task input, HDF5, always), then runs every cell in
@@ -42,13 +42,13 @@ from dare.streaming import stream
 
 logger = logging.getLogger(Path(__file__).stem)
 
-CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 TASK_INPUT = "hdf5"
 MEMORY_MAPPED = ("arrow", "npy")  # readers with a memory_map option, also measured with it on
 MEMORY_MAP = ("memory_map=true",)
 KINDS = ("reader", "reading", "preprocessing")
 STREAM_SECTIONS = ("reading", "preprocessing")
-KEPT_PER_BLOCK = 1992  # rows of a block that survive the shipped rules: the oracle of tests/test_pipeline.py
+KEPT_PER_BLOCK = 1992  # rows of a block that survive the shipped rules: the oracle of dev/tests/test_pipeline.py
 ROW_BYTES = sum(dtype.itemsize for dtype in generate.COLUMNS.values())  # decoded bytes per row
 TIE = 0.05  # prefetch 2 must be at least 5 % faster than 0 to be the default
 MIB = 1 << 20

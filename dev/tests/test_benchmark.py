@@ -1,4 +1,4 @@
-"""`scripts/benchmark.py` wiring (criterion 17): a scale-1 run in seconds that reaches every cell kind; never a
+"""`dev/scripts/benchmark.py` wiring (criterion 17): a scale-1 run in seconds that reaches every cell kind; never a
 measurement. A failing cell shows the child's own error, a cell with the wrong row count ends the run, `--batch-rows`
 reaches the stages, and the prefetch rule picks the lowest depth unless another leads by at least 5 %."""
 

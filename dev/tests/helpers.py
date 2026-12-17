@@ -18,7 +18,7 @@ from dare.readers import Reader
 from dare.schema import Workflow
 from dare.storage import DATA_DIR
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 FORMATS = generate.FORMATS
 
 type LoadExample = Callable[..., Workflow]

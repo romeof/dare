@@ -1,6 +1,6 @@
 """Content-addressed task keys: each key hashes everything its task's output depends on.
 
-`tasks` and `scripts/describe.py` compose keys only through these functions.
+`tasks` and `dev/scripts/describe.py` compose keys only through these functions.
 """
 
 from collections.abc import Iterable
