@@ -85,7 +85,7 @@ class RuleSet:
             _tally(counts, counts.drops, ordering.out_of_order_id, ordering.out_of_order_id, out_of_order, offset)
             keep &= ~(duplicate | out_of_order)
         counts.rows_out = int(np.count_nonzero(keep))
-        return Batch({name: array[keep] for name, array in arrays.items()}), counts
+        return Batch({name: array[keep] for name, array in arrays.items()}, batch.partition), counts
 
 
 class RuleReport:

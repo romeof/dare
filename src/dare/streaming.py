@@ -1,11 +1,11 @@
 """Batch streaming: a re-batcher that normalizes any granularity, and a prefetching producer/consumer.
 
-`stream` is the one composition used by both stages and the benchmark. With `prefetch == 0` the source runs in the
-calling thread. With `prefetch > 0` one daemon thread produces: a semaphore bounds the batches in flight to `prefetch`,
-a simple queue carries them and one end marker. Every exception the producer meets reaches the consumer as the
-identical object. When the consumer stops, normally or by an exception, the producer stops too and closes the source in
-its own thread, or a `StreamError` reports a producer that does not stop within `PRODUCER_JOIN_TIMEOUT_S` (30 s); an
-error is never swallowed and a propagating exception is never replaced.
+`stream` is the one composition used by every task, dare's two and a project's, and the benchmark. With `prefetch == 0`
+the source runs in the calling thread. With `prefetch > 0` one daemon thread produces: a semaphore bounds the batches in
+flight to `prefetch`, a simple queue carries them and one end marker. Every exception the producer meets reaches the
+consumer as the identical object. When the consumer stops, normally or by an exception, the producer stops too and
+closes the source in its own thread, or a `StreamError` reports a producer that does not stop within
+`PRODUCER_JOIN_TIMEOUT_S` (30 s); an error is never swallowed and a propagating exception is never replaced.
 """
 
 import logging
@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 
 
 def stream(batches: Generator[Batch, None, None], batch_rows: int, prefetch: int) -> "Prefetcher":
-    """`batches` re-cut to exactly `batch_rows` rows (the last one shorter) and prefetched `prefetch` deep."""
+    """`batches` re-cut to exactly `batch_rows` rows (the last one of each partition shorter) and prefetched `prefetch`
+    deep."""
     return Prefetcher(rebatch(batches, batch_rows), prefetch)
 
 
@@ -151,16 +152,24 @@ def _attach(failure: BaseException, target: BaseException, message: str) -> None
 
 
 def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator[Batch, None, None]:
-    """`batches` re-cut to exactly `batch_rows` rows, the last one shorter; zero-row batches are skipped.
+    """`batches` re-cut to exactly `batch_rows` rows, the last one of each partition shorter; zero-row batches are
+    skipped.
 
-    A batch of `batch_rows` rows arriving with an empty buffer passes through unchanged; slices are views, and rows
-    spanning two incoming batches are concatenated. Memory holds at most one incoming and one outgoing batch. Closing
-    this generator closes `batches`.
+    A batch never spans two partitions: the rows held are emitted when a batch of another partition arrives, so a
+    stream of one partition is cut as if it had none. A batch of `batch_rows` rows arriving with an empty buffer passes
+    through unchanged; slices are views, and rows spanning two incoming batches are concatenated. Memory holds at most
+    one incoming and one outgoing batch. Closing this generator closes `batches`.
     """
     pending: list[Batch] = []
     held = 0
     try:
         for batch in batches:
+            if not batch.rows:
+                continue
+            if held and batch.partition != pending[0].partition:
+                yield _concatenate(pending)
+                pending = []
+                held = 0
             if held == 0 and batch.rows == batch_rows:
                 yield batch
                 continue
@@ -181,6 +190,7 @@ def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator
 
 
 def _concatenate(parts: list[Batch]) -> Batch:
+    """The rows of `parts`, which `rebatch` holds for one partition, as one batch of that partition."""
     if len(parts) == 1:
         return parts[0]
-    return Batch({name: np.concatenate([part[name] for part in parts]) for name in parts[0]})
+    return Batch({name: np.concatenate([part[name] for part in parts]) for name in parts[0]}, parts[0].partition)

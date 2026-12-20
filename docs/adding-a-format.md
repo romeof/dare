@@ -3,7 +3,11 @@
 ## The reader contract
 
 A reader receives an opaque `source` string, its own options, the contract columns and the batch size. It answers two
-questions: which files does the source name (`_find`), and what are its stored units (`_iter_raw`). The base class
+questions: which files does the source name (`_find`), and what are its stored units (`_iter_raw`). A source of several
+partitions, entities of variable length each known by a label, derives from `PartitionedReader` and answers `_find`,
+the labels of its partitions (`_partitions`, from metadata only) and one partition's stored units (`_iter_partition`)
+instead: four hooks in all ([`docs/partitions.md`](partitions.md)). A reader that widens a stored integer dtype to the
+contract's, an int32 column read as int64, declares it (`widened`), and the manifest records it. The base class
 `Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files in
 natural name order and reports a missing source; it converts each unit, validates it against the contract and numbers
 it, so every error carries `source=… batch=k rows=a-b column=c`; and it wraps the exception classes the reader's
@@ -128,4 +132,6 @@ branches per format, a format that behaves differently needs a branch of its own
 (`OPTIONS`), a missing column (`test_missing_column`), or a cut or foreign file (`truncated`, `foreign`).
 
 The workflow, the data contract and Preprocessing are unchanged: `pipeline.py` reads the new format through its
-registered name. A production reader would hand parsing to a library rather than loop over lines in Python.
+registered name. A production reader would hand parsing to a library rather than loop over lines in Python. A project
+that registers a reader in its own module, outside the package, uses it the same way through the public API
+([`docs/library.md`](library.md)), whose sample reads a partitioned source.

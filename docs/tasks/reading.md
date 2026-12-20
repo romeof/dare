@@ -12,11 +12,14 @@ pipeline's intermediate, so Preprocessing never touches the input format.
 - `data.parquet/`: a directory of part files (`part-000000.parquet`, `part-000001.parquet`, …) of at most 256 row
   groups each; the contract columns in contract order, dictionary-free (integers delta-encoded, floats
   byte-stream-split, bools plain), Zstandard-compressed, every page carrying a checksum that the reader verifies; one
-  row group per batch of `reading.batch_rows` rows (the last one shorter).
+  row group per batch of `reading.batch_rows` rows (the last one of each partition shorter).
+- `index.json`, for a source of more than one partition: every label in stream order with its rows, a partition
+  without rows included ([`docs/partitions.md`](../partitions.md)).
 - `manifest.json`: task, key, the `dataset` and `reading` sections with their hashes; every input file with its
   absolute path, size and sha256; the output path as configured; the git commit (null in a repository without a
   commit) and dirty flag of the code, or null outside a repository (the git commands are bounded at 60 s); Python, DARE
-  and dependency versions, rows in and out, start and end times and wall time.
+  and dependency versions, rows in and out, start and end times and wall time; the partitions, every label in stream
+  order, and the columns the reader declares widened.
 
 The key hashes the `dataset` and `reading` sections and every resolved input file's absolute path, size and
 modification time (`src/dare/keys.py`).
@@ -24,21 +27,27 @@ modification time (`src/dare/keys.py`).
 ## Logic
 
 1. `build_reader` makes the reader `dataset.reader` names, its options validated by the reader's own model.
-2. The reader yields its stored units; `Reader.batches` converts each to NumPy arrays and validates it against the
-   contract (`src/dare/contract.py`).
-3. `rebatch` cuts the stream into batches of exactly `reading.batch_rows` rows; with `reading.prefetch_batches > 0` a
-   producer thread reads ahead that many batches (`src/dare/streaming.py`).
+2. The reader yields its stored units, partition after partition in natural label order; `Reader.batches` converts
+   each to NumPy arrays, validates it against the contract (`src/dare/contract.py`) and stamps it with its partition's
+   label.
+3. `rebatch` cuts the stream into batches of exactly `reading.batch_rows` rows, the last of each partition shorter; with
+   `reading.prefetch_batches > 0` a producer thread reads ahead that many batches (`src/dare/streaming.py`).
 4. Each batch is written as one row group, and a part file closes after 256 of them: a Parquet footer holds the
    metadata of every row group in its file, so bounded parts keep the writer's and the next reader's memory bounded
    (`src/dare/storage.py`). After the stream, the inputs are resolved and stat-ed again; a file added or removed, or a
    size or modification time that differs from the key's fingerprint, fails the task with a located error naming the
-   file. The manifest is written last, and the directory is published in one step.
+   file. The partition index (several partitions only) and the manifest are written last, and the directory is
+   published in one step.
 
 Code: `src/dare/stages.py` (`run_reading`), wired as a Luigi task in `src/dare/tasks.py`.
 
 ## Data Conditions
 
 - The source must name at least one file; otherwise the run stops before any task with a located error.
+- A partitioned source (a `PartitionedReader`, [`docs/partitions.md`](../partitions.md)) is read partition by
+  partition, in natural label order; a batch never spans two partitions, so the last batch, and row group, of each
+  partition is shorter. An empty listing, a label that is not a string or a label listed twice is a located
+  `ReaderError` before any row.
 - The inputs must not change while the task runs: a file added or removed, or a size or modification time that differs
   from the key's fingerprint after the stream, fails the task with a located error naming the file (Logic, step 4).
 - Every contract column must be present (`require_columns`), with the declared dtype in native (little-endian) byte

@@ -2,7 +2,9 @@
 
 It records what produced the output: the task, its key and upstream key, its configuration sections and their hashes,
 its inputs with their sha256, the code (git commit and dirty flag of the repository holding the running package, the
-commit null before the first one; or null), the Python, package and dependency versions, the row counts and the timings.
+commit null before the first one; or null), the Python, package and dependency versions, the row counts, the timings,
+the labels of the output's partitions and the columns its reader declared widened. The last two have defaults, so a
+manifest written before they existed loads as one flat partition with no widening.
 """
 
 import hashlib
@@ -13,14 +15,15 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import requires, version
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from dare.atomic import read_json_object, write_json
-from dare.constants import GIT_NO_SUCH_REVISION, GIT_NOT_A_REPOSITORY, GIT_TIMEOUT_S, MANIFEST_FILE
+from dare.constants import FLAT_PARTITION, GIT_NO_SUCH_REVISION, GIT_NOT_A_REPOSITORY, GIT_TIMEOUT_S, MANIFEST_FILE
+from dare.contract import Partition
 from dare.errors import ProvenanceError, TargetError, describe_error
 from dare.schema import Frozen
 
@@ -46,6 +49,9 @@ class Manifest:
     started_at: str
     finished_at: str
     wall_s: float
+    # Factories: a dataclass refuses a mutable default, such as a list, when the class is created.
+    partitions: list[Partition] = field(default_factory=lambda: [FLAT_PARTITION])
+    widened: list[str] = field(default_factory=list)
 
 
 class Started(NamedTuple):
@@ -70,8 +76,11 @@ def build_manifest(
     rows_in: int,
     rows_out: int,
     started: Started,
+    partitions: Sequence[Partition] = (FLAT_PARTITION,),
+    widened: Sequence[str] = (),
 ) -> Manifest:
-    """The manifest of a task whose work began at `started` and ends now."""
+    """The manifest of a task whose work began at `started` and ends now, over the partitions `partitions`, its reader
+    declaring the columns `widened` widened."""
     return Manifest(
         task=task,
         key=key,
@@ -88,6 +97,8 @@ def build_manifest(
         started_at=started.at.isoformat(),
         finished_at=datetime.now(UTC).isoformat(),
         wall_s=time.perf_counter() - started.counter,
+        partitions=list(partitions),
+        widened=list(widened),
     )
 
 

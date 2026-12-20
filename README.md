@@ -22,7 +22,9 @@ implementation of that part, and only that part: two steps, **Reading** and **Pr
 [Luigi](https://github.com/spotify/luigi) workflow. Reading turns any registered input format into a stream of NumPy
 batches and stores it; Preprocessing drops or fills missing values, enforces value ranges, removes duplicated or
 out-of-order records per key, and reports exactly what each rule did. Nothing follows Preprocessing: DARE makes no
-assumption about the analysis.
+assumption about the analysis. A project can also use it as a library for tasks of its own: the project writes a
+reader, its configuration sections and a consumer of the validated batches, and DARE streams them partition by
+partition and publishes the consumer's output under a key with a manifest ([`docs/library.md`](docs/library.md)).
 
 It is meant to be read and reused as the starting point of a data project: every design decision has a short record of
 why and what it costs ([`docs/adr/`](docs/adr/)), and every practice points to the file that applies it
@@ -89,11 +91,14 @@ report and a manifest.
 
   A skipped task's line shows the reused output's recorded time and path.
 
-- **Tests:** `uv run pytest -q` runs 365 tests in about 40 s on the machine of [Performance](#performance), with 100 %
+- **Tests:** `uv run pytest -q` runs 454 tests in about 40 s on the machine of [Performance](#performance), with 100 %
   line coverage of the package on Windows (the Win32 process check runs only there); what each test module proves is in
   [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
   registration and its test.
+- **As a library:** [`docs/library.md`](docs/library.md) shows a complete project on the public API: a reader of a
+  source of many partitions, its own configuration section, a consumer that writes its output and the task run through
+  `dare.produce`; `dare.run_workflow` runs DARE's own two tasks from code.
 
 ## 3. Technical aspects demonstrated
 
@@ -143,12 +148,12 @@ flowchart LR
     cfg["workflow.yaml + format overlay + --set"] --> load["Pydantic validation<br/>(fail fast)"]
     load --> reading
     input[("input<br/>any registered format")] --> reading
-    subgraph dag["Luigi DAG (pipeline.py)"]
+    subgraph dag["Luigi DAG (dare.run_workflow)"]
         reading["Reading<br/>reader → contract → batches"]
         preprocessing["Preprocessing<br/>rules → report"]
         reading -- "intermediate<br/>(Parquet part files)" --> preprocessing
     end
-    preprocessing --> out[("data/output/preprocessing/&lt;key&gt;/<br/>data, report.json, manifest.json")]
+    preprocessing --> out[("data/output/preprocessing/&lt;key&gt;/<br/>data, report.json, manifest.json<br/>(index.json for several partitions)")]
 ```
 
 Each step is one producer and one consumer: the producer reads and validates batches (the reader and the data
@@ -157,8 +162,9 @@ at most that many batches ahead.
 
 | Component | Role |
 |---|---|
-| `pipeline.py` | Entry point: loads and validates the configuration, builds the DAG, runs Luigi, logs one summary line per task (INFO; an invalid target's line at ERROR); exits 0 on success, 1 on a failed task, an invalid target or a located error, 2 on a usage error |
+| `pipeline.py` | The command line: loads and validates the configuration and runs it through `dare.run_workflow`, which builds the DAG, runs Luigi and logs one summary line per task (INFO; an invalid target's line at ERROR); exits 0 on success, 1 on a failed task, an invalid target or a located error, 2 on a usage error |
 | `configs/` | `workflow.yaml` (the data contract, the rules, batch sizes, logging) and one overlay per example format |
+| `src/dare/__init__.py` | The public API of DARE as a library ([`docs/library.md`](docs/library.md), [ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) |
 | `src/dare/schema.py`, `config.py` | Pydantic models of every section; the merge of base, overlays and `--set`, recording each value's source |
 | `src/dare/readers/` | The reader contract (`base.py`), the registry and one module per format |
 | `src/dare/contract.py` | The common representation (`Batch`) and its validation against the data contract |
@@ -166,7 +172,7 @@ at most that many batches ahead.
 | `src/dare/rules.py` | The three rule families and their report |
 | `src/dare/storage.py`, `atomic.py` | The intermediate's part files; all-or-nothing output directories |
 | `src/dare/keys.py`, `provenance.py` | Content-addressed output keys; the manifest |
-| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi; the Luigi tasks, the only module of the package importing it (`pipeline.py` drives it) |
+| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi, a project's task (`produce`) included; the runner `run_workflow` and the Luigi tasks, the only module of the package importing Luigi |
 | `dev/scripts/` | `generate.py` (the seeded example data), `describe.py` (inspect inputs or outputs), `benchmark.py` |
 
 ```
@@ -189,12 +195,13 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 | Decision | Why | Trade-off |
 |---|---|---|
 | Common representation: a batch of 1-D NumPy columns ([ADR 0001](docs/adr/0001-common-representation.md)) | Every library can produce it, and every rule vectorizes on it directly. | NumPy has no native nulls: only float columns are nullable (NaN), and v1 holds numeric and bool columns only. |
-| Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first. |
+| Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first, unless its reader declares an integer widening. |
 | One reader contract, readers registered by name ([ADR 0003](docs/adr/0003-reader-contract-and-registry.md)) | A new format needs no change to the workflow, the contract or the rules; the core never branches on a format. | The configuration names its reader explicitly instead of guessing from a file suffix. |
 | Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a change of an input's path, size or modification time never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
 | Measured streaming ([ADR 0005](docs/adr/0005-measured-streaming.md)) | Fixed-size batches and part files of bounded size keep memory flat for inputs larger than RAM; the producer thread and memory maps are used only where measured to help. | A per-batch overhead; small text-parser blocks cost some speed on large text files. |
 | Three rule families, output independent of the batch size ([ADR 0007](docs/adr/0007-preprocessing-rules.md)) | Missing-value, range and ordering rules vectorize on boolean masks and give the same result for any batch size. | No rule needing global statistics (outliers); the ordering rule loops over the keys present in each batch. |
-| Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi. | One more layer between the tasks and their logic; replacing Luigi changes the entry point too. |
+| Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi. | One more layer between the tasks and their logic; replacing Luigi changes `tasks.py`, which holds the runner. |
+| Partitions, and DARE as a library ([ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) | A source of many entities streams partition by partition, no batch spanning two, and any process re-reads a partition on demand; a project's own task gets the contract, the keys, the manifest and the atomic publication through one call. | A partition is re-read whole, and many short partitions mean many small row groups and part files; an earlier version of DARE refuses the manifests this one writes. |
 
 Every practice with its benefit, its cost and its file: [`docs/practices.md`](docs/practices.md).
 
@@ -244,6 +251,7 @@ seven example files, their readers and why these formats were chosen: [`docs/for
   a directory of part files, which the reader streams one file at a time, in natural name order (`part-2` before
   `part-10`).
 - **Memory maps:** an option for Arrow IPC and NPY, off by default, since mapped pages grow peak memory with the file.
+- **Partitions:** a partition is re-read whole, never a row range, and each re-read lists the source again.
 - **Platforms:** CI runs on Windows and Linux; the performance figures are from Windows only.
 
 ## License

@@ -12,16 +12,16 @@ a cost.
 | Robustness | All-or-nothing outputs: build in a temporary sibling, publish with one `os.replace` | A crash never leaves a partial output that looks complete | An existing output must be removed first (`--force`) | `src/dare/atomic.py` |
 | Robustness | Located errors; a reader's library errors wrapped with their cause | Every failure names source, batch, rows and column | Each reader lists its library's exception classes, checked by tests | `src/dare/readers/base.py` |
 | Robustness | A producer thread that delivers its exceptions and stops with the consumer | A background failure is never lost, and the thread stops with its consumer, or reports a `StreamError` when it does not stop within 30 s | More code than a plain loop; a bounded join can time out (reported, never hidden) | `src/dare/streaming.py` |
-| Robustness | Fail fast: configuration, reader name and options validated before any task | No partial run on a bad configuration | Startup does all checks even when only one task will run | `src/dare/config.py`, `pipeline.py` |
+| Robustness | Fail fast: configuration, reader name and options validated before any task | No partial run on a bad configuration | Startup does all checks even when only one task will run | `src/dare/config.py`, `src/dare/tasks.py` |
 | Reproducibility | Content-addressed outputs with a manifest | Valid outputs are reused; every output records what produced it | Old outputs accumulate | `src/dare/keys.py`, `src/dare/provenance.py` |
 | Reproducibility | Seeded generator, `SHA256SUMS`, one lock file | Anyone can regenerate and verify the example and the environment | ROOT bytes differ between runs (file UUIDs and write times); the other formats are byte-stable in one environment; regeneration is compared by value | `dev/scripts/generate.py`, `uv.lock` |
-| Efficiency | Stream fixed-size batches; cut every reader's units to one batch size | Flat memory for inputs larger than RAM; outputs independent of the format | Per-batch overhead | `src/dare/streaming.py` |
+| Efficiency | Stream fixed-size batches; cut every reader's units to one batch size, the last of each partition shorter | Flat memory for inputs larger than RAM; outputs independent of the format | Per-batch overhead | `src/dare/streaming.py` |
 | Efficiency | Vectorized rules on boolean masks; loops over keys, never rows | NumPy speed without a compiler | The ordering rule loops over the keys present in each batch | `src/dare/rules.py` |
 | Efficiency | Measure before optimizing: one process per benchmark cell, defaults set from numbers | The prefetch thread and memory maps are used only where they help | The benchmark must be rerun when the code changes | `dev/scripts/benchmark.py`, `docs/performance.md` |
-| Architecture | Orchestration apart from processing: within the package, only the task module imports Luigi; the entry point drives it | The logic is tested without Luigi | One more layer between the tasks and their logic; replacing Luigi changes the entry point too | `src/dare/tasks.py`, `src/dare/stages.py`, `pipeline.py` |
+| Architecture | Orchestration apart from processing: within the package, only the task module imports Luigi, and its runner `run_workflow` drives it | The logic is tested without Luigi | One more layer between the tasks and their logic; replacing Luigi changes `tasks.py`, which holds the runner | `src/dare/tasks.py`, `src/dare/stages.py` |
 | Architecture | One reader contract and a registry; no format branch in the workflow | A new format is a module, a registry line and a test | The configuration names its reader | `src/dare/readers/registry.py`, `dev/tests/test_boundaries.py` |
 | Simplicity | Named constants, strict typing, lint and formatting in the checks | Mistakes surface before the code runs | Annotations everywhere; untyped libraries need scoped settings | `src/dare/constants.py`, `pyproject.toml` |
-| Observability | Standard-library logging, text or JSON; Luigi at WARNING; one summary line per task | No logging dependency; machine-readable when needed | No structured fields beyond the message | `src/dare/logconfig.py`, `pipeline.py` |
+| Observability | Standard-library logging, text or JSON; Luigi at WARNING; one summary line per task | No logging dependency; machine-readable when needed | No structured fields beyond the message | `src/dare/logconfig.py`, `src/dare/tasks.py` |
 
 ## Reproducibility in detail
 
@@ -36,7 +36,8 @@ a cost.
 - **Content-addressed outputs.** Each task writes `data/output/<task>/<key>/`, where the key hashes the configuration that
   matters and the input fingerprint ([ADR 0004](adr/0004-content-addressed-targets.md)).
 - **Provenance.** `manifest.json` beside every output: configuration sections and hashes, inputs with sha256, the git
-  commit and dirty flag, Python and package versions, row counts and timings.
+  commit and dirty flag, Python and package versions, row counts and timings, the partitions and the declared
+  widenings ([`docs/partitions.md`](partitions.md)).
 - **Determinism.** In one locked environment, reruns produce byte-identical `data.parquet` parts and `report.json`
   (`dev/tests/test_stages.py`); `manifest.json` holds timestamps and is excluded.
 

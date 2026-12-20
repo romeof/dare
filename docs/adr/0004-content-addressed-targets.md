@@ -1,6 +1,6 @@
 # ADR 0004: content-addressed targets, published atomically
 
-Status: accepted
+Status: accepted, amended by ADR 0008
 
 ## Context
 
@@ -21,7 +21,8 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
   that build with the OS error naming it. On Windows a rename refused while the target does not exist is retried a few
   times within about a second, since a scanner may hold a fresh directory briefly.
 - The intermediate between the tasks is a directory of Zstandard-compressed Parquet part files of at most 256 row
-  groups, one row group per batch, read back through the registered `parquet` reader. One module names it
+  groups, one row group per batch, read back through DARE's own target reader, partition by partition, converted as the
+  registered `parquet` reader converts ([ADR 0008](0008-partitions-and-the-library-seam.md)). One module names it
   (`src/dare/storage.py`). The parts are dictionary-free, integers delta-encoded, floats byte-stream-split and bools
   plain, since near-unique values do not compress through a dictionary; every page carries a checksum that the reader
   verifies, since a value damaged in these encodings would otherwise decode silently wrong, which
@@ -37,7 +38,7 @@ recomputes everything. Luigi's own temporary-path helper leaves its file behind 
   path, size or modification time, or of a setting, never reads a stale output. An edit that keeps an input's size and
   modification time keeps its key, so its output is reused until `pipeline.py --force`.
 - Every output carries a `manifest.json`: sections and their hashes, inputs with sha256, git commit and dirty flag,
-  versions, row counts and timings.
+  versions, row counts and timings, the partitions and the declared widenings.
 - One run per outputs root: two runs sharing a root may build the same key at once; the one that publishes second fails
   with a located `TargetError`, and its summary reports only its own work. Two runs that sweep one leftover at once may
   also fail with a raw `FileNotFoundError`. The sweep asks this machine's processes only: on an outputs root shared

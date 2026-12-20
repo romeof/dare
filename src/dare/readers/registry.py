@@ -1,12 +1,14 @@
-"""The reader registry: readers register by name, and `build_reader` is the one place a reader is made."""
+"""The reader registry: readers register by name, and `build_reader` is the one place a configured reader is made
+(dare's reader of its own targets is built by `storage`, which reads a layout, not a configured format)."""
 
 import importlib
 
 from pydantic import ValidationError
 
+from dare.constants import SECTION_DATASET
 from dare.errors import ConfigError
-from dare.readers.base import Reader
-from dare.schema import DatasetSection, config_error
+from dare.readers.base import PartitionedReader, Reader
+from dare.schema import Column, DatasetSection, check_columns, config_error
 
 REGISTRY: dict[str, type[Reader]] = {}
 BUILTIN_MODULES = {  # reader name -> the module whose import registers it; its own checks run at that import
@@ -26,9 +28,10 @@ def register_reader[R: Reader](cls: type[R]) -> type[R]:
     any direct import; a plugin's module registers it when imported.
 
     A duplicate name, a built-in's included whether or not its module is loaded, a `LIBRARY_ERRORS` that is not a
-    tuple of specific `Exception` subclasses, or an override of a final `Reader` method (`typing.final` binds only the
-    type checker, and these methods hold the checks no reader may skip) is a programming error raised at that import
-    as `ValueError`.
+    tuple of specific `Exception` subclasses, an override of a final method of `Reader` or `PartitionedReader`
+    (`typing.final` binds only the type checker, and these methods hold the checks no reader may skip), or a partition
+    hook (`_partitions`, `_iter_partition`) overridden by a reader that does not derive from `PartitionedReader` (its
+    stream would not read the partitions it lists) is a programming error raised at that import as `ValueError`.
     """
     builtin = BUILTIN_MODULES.get(cls.name)
     if builtin is not None and cls.__module__ != builtin:
@@ -41,26 +44,37 @@ def register_reader[R: Reader](cls: type[R]) -> type[R]:
     overridden = _overridden_finals(cls)
     if overridden:
         raise ValueError(f"{cls.__qualname__} must not override the final method(s) {', '.join(overridden)}")
+    hooks = _partition_hooks(cls)
+    if hooks and not issubclass(cls, PartitionedReader):
+        raise ValueError(
+            f"{cls.__qualname__} overrides {', '.join(hooks)}: a partitioned reader derives from "
+            f"{PartitionedReader.__name__}"
+        )
     REGISTRY[cls.name] = cls
     return cls
 
 
-def build_reader(dataset: DatasetSection, batch_rows: int) -> Reader:
+def build_reader(dataset: DatasetSection, batch_rows: int, path: str = SECTION_DATASET) -> Reader:
     """The reader `dataset.reader` names, its built-in module imported on first use, its options validated by its own
-    model; a configuration failure is a `ConfigError`, a built-in whose library is not installed raises that
-    `ImportError`."""
+    model. The column contract is checked before the lookup (`check_columns`), and the built reader's declared
+    widenings after it, each of which must name an int column of the contract. A configuration failure is a
+    `ConfigError` at its dotted path under `path`, the section's own; a built-in whose library is not installed raises
+    that `ImportError`."""
+    columns = check_columns(dataset.columns, f"{path}.columns")
     cls = REGISTRY.get(dataset.reader)
     if cls is None and dataset.reader in BUILTIN_MODULES:
         importlib.import_module(BUILTIN_MODULES[dataset.reader])
         cls = REGISTRY[dataset.reader]
     if cls is None:
         names = ", ".join(reader_names())
-        raise ConfigError("dataset.reader", f"unknown reader {dataset.reader!r}; registered readers: {names}")
+        raise ConfigError(f"{path}.reader", f"unknown reader {dataset.reader!r}; registered readers: {names}")
     try:
         options = cls.Options.model_validate(dataset.options)
     except ValidationError as exc:
-        raise config_error(exc, dataset.options, "dataset.options") from exc
-    return cls(dataset.source, options, dataset.columns, batch_rows)
+        raise config_error(exc, dataset.options, f"{path}.options") from exc
+    reader = cls(dataset.source, options, dataset.columns, batch_rows)
+    _check_widened(reader.widened(), columns, f"{path}.columns")
+    return reader
 
 
 def reader_names() -> list[str]:
@@ -73,9 +87,28 @@ def _specific(error: object) -> bool:
 
 
 def _overridden_finals(cls: type[Reader]) -> list[str]:
-    """The `Reader` methods marked `@final` (which sets their `__final__`) that `cls` or one of its bases replaces."""
+    """The methods of `cls`'s bases marked `@final` (which sets their `__final__`) that `cls` or another of its bases
+    replaces, each named by the base defining it."""
     return [
-        f"{Reader.__name__}.{name}"
-        for name, method in vars(Reader).items()
+        f"{base.__name__}.{name}"
+        for base in cls.__mro__[1:]
+        for name, method in vars(base).items()
         if getattr(method, "__final__", False) and getattr(cls, name) is not method
     ]
+
+
+def _partition_hooks(cls: type[Reader]) -> list[str]:
+    """The partition hooks of `Reader` that `cls` or one of its bases replaces."""
+    return [
+        f"{Reader.__name__}.{hook.__name__}"
+        for hook in (Reader._partitions, Reader._iter_partition)
+        if getattr(cls, hook.__name__) is not hook
+    ]
+
+
+def _check_widened(widened: frozenset[str], columns: dict[str, Column], path: str) -> None:
+    """Every column a reader declares widened is an int column of the contract at `path`."""
+    for name in sorted(widened):
+        column = columns.get(name)
+        if column is None or column.numpy_dtype.kind != "i":
+            raise ConfigError(path, f"the reader declares {name!r} widened, which is no int column of the contract")

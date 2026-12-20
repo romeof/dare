@@ -3,7 +3,13 @@
 Every model derives from `Frozen`: frozen, unknown keys refused, ±inf written as JSON constants, hashed and compared
 through the sha256 of its canonical JSON (`content_hash`), so a section holding dicts and lists stays hashable and
 equal sections always hash alike. Single-field constraints sit on the fields; every check spanning two or more fields
-lives in the one `Workflow` validator, which raises `ConfigError` with the dotted path of the offending field.
+lives in the one `Workflow` validator, which raises `ConfigError` with the dotted path of the offending field; the
+column contract's check (`check_columns`) also runs wherever a reader is built, so a project's own root gets it too.
+
+The task keys hash the dataset, stream and preprocessing sections and their columns, defaults included. A field added
+later to one of them enters `content_hash` only when its value differs from its default, so every section written
+before keeps its hash and every target its key; never through a blanket `exclude_defaults`, which would drop the
+default-valued fields today's hashes include and change every key.
 """
 
 import hashlib
@@ -164,21 +170,23 @@ class Workflow(Frozen):
 
     @model_validator(mode="after")
     def _cross_field_checks(self) -> Self:
-        columns = _check_columns(self.dataset.columns)
+        columns = check_columns(self.dataset.columns, "dataset.columns")
         _check_missing(self.preprocessing.missing, columns)
         _check_range(self.preprocessing.range, columns)
         _check_ordering(self.preprocessing.ordering, columns)
         return self
 
 
-def _check_columns(columns: tuple[Column, ...]) -> dict[str, Column]:
+def check_columns(columns: tuple[Column, ...], path: str) -> dict[str, Column]:
+    """The contract's columns by name; a duplicate name, or a nullable column that is not float, is a `ConfigError` at
+    its dotted path under `path`, the path of the contract itself."""
     by_name: dict[str, Column] = {}
     for index, column in enumerate(columns):
-        path = f"dataset.columns.{index}"
+        at = f"{path}.{index}"
         if column.name in by_name:
-            raise ConfigError(f"{path}.name", f"duplicate column name {column.name!r}")
+            raise ConfigError(f"{at}.name", f"duplicate column name {column.name!r}")
         if column.nullable and column.numpy_dtype.kind != "f":
-            raise ConfigError(f"{path}.nullable", "only float columns may be nullable: NaN marks a missing value")
+            raise ConfigError(f"{at}.nullable", "only float columns may be nullable: NaN marks a missing value")
         by_name[column.name] = column
     return by_name
 

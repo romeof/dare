@@ -10,10 +10,12 @@ Clean Reading's output with configurable rules (missing values, ranges, ordering
 
 - `data.parquet/`: the surviving rows, contract columns in contract order, one row group per batch, in part files of
   at most 256 row groups, as Reading writes them.
+- `index.json`, for an input of more than one partition: every label with its surviving rows, as Reading writes it.
 - `report.json` (keys sorted): `rows_in`, `rows_out`; `drops`, one entry per dropping rule (zero counts included);
   `fills`, one entry per fill rule's column (zero counts included); a keep rule adds no entry; `first_rows`, for every
   rule that dropped or filled a row, its first ten global input row indices.
-- `manifest.json`: as for Reading, with the `preprocessing` section and Reading's key as upstream key.
+- `manifest.json`: as for Reading, with the `preprocessing` section and Reading's key as upstream key; its partitions
+  are its input's, and it declares no widening.
 
 The key hashes Reading's key and the `preprocessing` section, so a changed rule reruns Preprocessing only.
 
@@ -36,12 +38,19 @@ each keeps its maximum over the rows that survived the rules before it. One int6
 batches, so the output is identical for any batch size.
 
 Before the first row, the stored schema of every part of the input is compared with the contract (metadata only); an
-input target without its manifest or parts fails as a located error. Code:
-`src/dare/stages.py` (`run_preprocessing`), wired as a Luigi task in `src/dare/tasks.py`.
+input target without its manifest or parts fails as a located error. The input is read partition by partition through
+DARE's target reader, which checks its `index.json` against its manifest ([`docs/partitions.md`](../partitions.md)).
+Code: `src/dare/stages.py` (`run_preprocessing`), wired as a Luigi task in `src/dare/tasks.py`.
 
 ## Data Conditions
 
 - The input is Reading's output for the same dataset and reading sections.
+- A partitioned input keeps its partitions: each is cleaned in stream order and written with its label, one emptied
+  by the rules included. The rules apply across partitions as across batches: the ordering rule's maximum per key is
+  not reset at a partition boundary.
+- An index that does not match its manifest (its shape, its labels or its total rows), or a manifest of several
+  partitions without an index, is a located `TargetError`; a partition boundary inside a row group is a
+  `ContractError` naming the part.
 - A manifest that is not DARE's JSON (unparseable, not an object, or with missing or unknown keys) is a located
   `TargetError` naming the file: the input's fails this task; a skipped target's is the run summary's one error line.
 - Refused at startup, each as a located configuration error:

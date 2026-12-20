@@ -1,6 +1,6 @@
 # ADR 0002: the data contract is declared in configuration and checked at the boundary
 
-Status: accepted
+Status: accepted, amended by ADR 0008
 
 ## Context
 
@@ -14,14 +14,17 @@ value), nullable flag and unit, validated by Pydantic (`src/dare/schema.py`). `v
 (`src/dare/contract.py`) checks every batch a reader yields: exact column set and order, 1-D arrays of equal length,
 dtype equality, and no NaN in a non-nullable float column. Each violation raises `ContractError` with a located message
 (`source=… batch=k rows=a-b column=c: …`). Text formats parse straight into the declared types; a binary file storing
-another type is an error, never a silent cast. Preprocessing checks the stored schema of its input once, from metadata,
-before reading any row; an input target without its manifest or parts fails as a located error.
+another type is an error, never a silent cast, unless its reader declares an integer widening to the contract's dtype,
+which the manifest records ([ADR 0008](0008-partitions-and-the-library-seam.md)). Preprocessing checks the stored
+schema of its input once, from metadata, before reading any row; an input target without its manifest or parts fails as
+a located error.
 
 ## Consequences
 
 - One source of truth: the Arrow schema of the intermediate and every reader's projection derive from the same models.
 - Downstream code trusts a validated `Batch` and carries no defensive checks.
-- Trade-off: a dataset whose dtypes vary between files cannot be read without converting it first.
+- Trade-off: a dataset whose dtypes vary between files cannot be read without converting it first, unless its reader
+  declares an integer widening.
 
 ## Alternatives
 

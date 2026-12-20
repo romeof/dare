@@ -1,8 +1,9 @@
-"""Configuration loading: a base workflow, overlays merged in order, `--set` overrides, then validation.
+"""Configuration loading: a base file, overlays merged in order, `--set` overrides, then validation against a root
+model, dare's `Workflow` or a project's own.
 
 Every failure is a `ConfigError` naming the source that supplied the offending value: a file, `--set`, or the merged
-config when no single source did (a missing key). Validation, the cross-field checks and the reader lookup all run here,
-before any task object exists.
+config when no single source did (a missing key). Validation, the cross-field checks and, for every dataset section of
+the root, the reader lookup, its options and the column contract all run here, before any task object exists.
 """
 
 import copy
@@ -13,21 +14,27 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from dare.constants import MERGED_SOURCE, SET_SOURCE
+from dare.constants import LOOKUP_BATCH_ROWS, MERGED_SOURCE, SET_SOURCE
 from dare.errors import ConfigError
 from dare.readers import build_reader
-from dare.schema import Workflow, config_error
+from dare.schema import DatasetSection, Frozen, Workflow, config_error
 
 _HINT = "; every rule family is a list: change rules through an overlay"
 
 
 def load_workflow(config: Path, overlays: Sequence[Path], sets: Sequence[str]) -> Workflow:
-    """The validated workflow of `config`, each overlay merged over it in order, then each `--set dotted.key=value`.
+    """The validated workflow of `config`, each overlay merged over it in order, then each `--set dotted.key=value`:
+    `load_config` of dare's own root model."""
+    return load_config(Workflow, config, overlays, sets)
+
+
+def load_config[M: Frozen](model: type[M], config: Path, overlays: Sequence[Path], sets: Sequence[str]) -> M:
+    """The validated root `model` of `config`, each overlay merged over it in order, then each `--set dotted.key=value`.
 
     Mappings merge recursively; lists and scalars replace. A failure is raised as a `ConfigError` rendered
-    `<source>: <dotted.path>: <message>`. The dataset's reader is built here to look up its name and validate its
-    options, then dropped, so an unknown reader name or a bad option fails with its located source before any task
-    exists.
+    `<source>: <dotted.path>: <message>`. The reader of every top-level field holding a `DatasetSection` is built here
+    at that field's path (its name looked up, its options validated, the column contract checked), then dropped, so an
+    unknown reader name, a bad option or a bad contract fails with its located source before any task exists.
     """
     merged = _Merged()
     for path in (config, *overlays):
@@ -35,16 +42,18 @@ def load_workflow(config: Path, overlays: Sequence[Path], sets: Sequence[str]) -
     for item in sets:
         merged.set(item)
     try:
-        workflow = Workflow.model_validate(merged.data)
+        root = model.model_validate(merged.data)
     except ValidationError as exc:
         raise merged.locate(config_error(exc, merged.data)) from exc
     except ConfigError as exc:
         raise merged.locate(exc) from exc
-    try:
-        build_reader(workflow.dataset, workflow.reading.batch_rows)
-    except ConfigError as exc:
-        raise merged.locate(exc) from exc
-    return workflow
+    for name, value in root:
+        if isinstance(value, DatasetSection):
+            try:
+                build_reader(value, LOOKUP_BATCH_ROWS, path=name)
+            except ConfigError as exc:
+                raise merged.locate(exc) from exc
+    return root
 
 
 class _Merged:

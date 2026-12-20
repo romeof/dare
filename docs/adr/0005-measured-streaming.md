@@ -1,6 +1,6 @@
 # ADR 0005: streaming in fixed-size batches; every speed-up measured
 
-Status: accepted
+Status: accepted, amended by ADR 0008
 
 ## Context
 
@@ -11,12 +11,13 @@ the GIL, and a memory map makes the file's pages count as resident memory. Neith
 ## Decision
 
 - **Batches everywhere.** Every stage iterates batches; `rebatch` (`src/dare/streaming.py`) cuts any reader's units to
-  exactly `batch_rows` rows (the last one shorter), passing a full-size unit through without a copy. Output layout and
-  memory are then independent of the format.
+  exactly `batch_rows` rows (the last one of each partition shorter), passing a full-size unit through without a copy.
+  Output layout and memory are then independent of the format.
 - **One producer/consumer utility.** `Prefetcher` runs the source in a daemon thread at most `prefetch_batches` batches
   ahead (a semaphore bounds them), delivers every exception to the consumer as the identical object, stops when the
   consumer stops, and closes the source in its own thread; with `prefetch_batches: 0` the source runs in the calling
-  thread. `stream` composes the two, for both stages and the benchmark's reader cells.
+  thread. `stream` composes the two, for both stages, a project's task
+  ([ADR 0008](0008-partitions-and-the-library-seam.md)) and the benchmark's reader cells.
 - **Defaults from measurement.** `dev/scripts/benchmark.py` runs every cell in a fresh process. Each task's default
   `prefetch_batches` in `configs/workflow.yaml` is the faster of 0 and 2 for that task on the default input at the
   largest scale; a lead under 5 % is a tie, which keeps 0, the simpler. Two series of six alternating runs per depth,

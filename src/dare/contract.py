@@ -1,7 +1,8 @@
 """The common representation and the one check that admits data into it.
 
 A `Batch` is an immutable mapping column name -> 1-D NumPy array, every array of one length and read-only, in contract
-order. Readers hand their raw arrays to `validate_batch` (through `Reader.batches`); everything downstream trusts a
+order; it carries the label of the partition its rows belong to beside the columns, never as one. Readers hand their raw
+arrays to `validate_batch` (through `Reader.batches` and `Reader.read_partition`); everything downstream trusts a
 `Batch` and allocates new arrays instead of writing into one.
 """
 
@@ -11,17 +12,21 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from dare.constants import FLAT_PARTITION
 from dare.errors import ContractError, LocatedError, Location
 from dare.schema import Column
 
+type Partition = str  # a partition is known by its label, unique within its source
+
 
 class Batch(Mapping[str, NDArray[Any]]):
-    """Columns of equal length; every array is set read-only on entry."""
+    """Columns of equal length, every array set read-only on entry, holding rows of the partition `partition`."""
 
-    __slots__ = ("_arrays",)
+    __slots__ = ("_arrays", "_partition")
 
-    def __init__(self, arrays: Mapping[str, NDArray[Any]]) -> None:
+    def __init__(self, arrays: Mapping[str, NDArray[Any]], partition: Partition = FLAT_PARTITION) -> None:
         self._arrays = dict(arrays)
+        self._partition = partition
         for array in self._arrays.values():
             array.flags.writeable = False
 
@@ -29,9 +34,13 @@ class Batch(Mapping[str, NDArray[Any]]):
     def rows(self) -> int:
         return len(next(iter(self._arrays.values())))
 
+    @property
+    def partition(self) -> Partition:
+        return self._partition
+
     def select(self, index: slice | NDArray[np.bool_]) -> "Batch":
-        """The rows picked by a slice (views) or a boolean mask (copies), every column alike."""
-        return Batch({name: array[index] for name, array in self._arrays.items()})
+        """The rows picked by a slice (views) or a boolean mask (copies), every column alike, in the same partition."""
+        return Batch({name: array[index] for name, array in self._arrays.items()}, self._partition)
 
     def __getitem__(self, name: str) -> NDArray[Any]:
         return self._arrays[name]
@@ -43,9 +52,14 @@ class Batch(Mapping[str, NDArray[Any]]):
         return len(self._arrays)
 
 
-def validate_batch(raw: Mapping[str, NDArray[Any]], columns: tuple[Column, ...], location: Location) -> Batch:
-    """`raw` as a `Batch` if it holds exactly the contract's columns, in order, 1-D, of equal length and declared dtype,
-    with no NaN in a non-nullable float column; otherwise a `ContractError` at `location`."""
+def validate_batch(
+    raw: Mapping[str, NDArray[Any]],
+    columns: tuple[Column, ...],
+    location: Location,
+    partition: Partition = FLAT_PARTITION,
+) -> Batch:
+    """`raw` as a `Batch` of `partition` if it holds exactly the contract's columns, in order, 1-D, of equal length and
+    declared dtype, with no NaN in a non-nullable float column; otherwise a `ContractError` at `location`."""
     _check_names(tuple(raw), tuple(column.name for column in columns), location)
     for name, array in raw.items():
         if not isinstance(array, np.ndarray):
@@ -61,7 +75,7 @@ def validate_batch(raw: Mapping[str, NDArray[Any]], columns: tuple[Column, ...],
             if nan.any():
                 row = location.first_row + int(np.argmax(nan))
                 raise ContractError(spanned.at(column.name), f"NaN at row {row} in a non-nullable column")
-    return Batch(raw)
+    return Batch(raw, partition)
 
 
 def _check_names(found: tuple[str, ...], expected: tuple[str, ...], location: Location) -> None:

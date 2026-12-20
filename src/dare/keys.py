@@ -1,15 +1,15 @@
 """Content-addressed task keys: each key hashes everything its task's output depends on.
 
-`tasks` and `dev/scripts/describe.py` compose keys only through these functions.
+`tasks`, `stages.produce` and `dev/scripts/describe.py` compose keys only through these functions.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
 from dare.constants import KEY_HEX_CHARS
 from dare.readers import build_reader
-from dare.schema import DatasetSection, PreprocessingSection, StreamSection, canonical_hash
+from dare.schema import DatasetSection, Frozen, PreprocessingSection, StreamSection, canonical_hash
 
 
 class InputStat(NamedTuple):
@@ -37,7 +37,7 @@ def reading_key(dataset: DatasetSection, reading: StreamSection, fingerprint: tu
     time, or of the contract, an option or a stream setting, gives a new key, as does a moved checkout, since the paths
     are absolute: such a change never reuses a stale output. An edit that keeps an input's size and modification time
     keeps the key."""
-    return _key(dataset.content_hash, reading.content_hash, [stat._asdict() for stat in fingerprint])
+    return _key(dataset.content_hash, reading.content_hash, _fingerprint_part(fingerprint))
 
 
 def preprocessing_key(reading_key: str, section: PreprocessingSection) -> str:
@@ -45,9 +45,30 @@ def preprocessing_key(reading_key: str, section: PreprocessingSection) -> str:
     return _key(reading_key, section.content_hash)
 
 
+def task_key(
+    dataset: DatasetSection, stream: StreamSection, link: tuple[InputStat, ...] | str, sections: Mapping[str, Frozen]
+) -> str:
+    """The key of a project task's output: its dataset and stream sections, its link to what it reads, and the
+    project's sections by name. The link is the input fingerprint (`stat_inputs` of the files its reader resolves) of a
+    task reading a source, or the upstream target's key of a task reading one: a change of any of them, the contract,
+    a reader option or the batch size included, gives a new key."""
+    link_part = link if isinstance(link, str) else _fingerprint_part(link)
+    return _key(
+        dataset.content_hash,
+        stream.content_hash,
+        link_part,
+        {name: sections[name].content_hash for name in sorted(sections)},
+    )
+
+
 def target_dir(root: Path, task: str, key: str) -> Path:
     """Where a task's output with this key lives: `<root>/<task>/<key>`."""
     return root / task / key
+
+
+def _fingerprint_part(fingerprint: tuple[InputStat, ...]) -> list[dict[str, object]]:
+    """The fingerprint as a key hashes it: one mapping per input file."""
+    return [stat._asdict() for stat in fingerprint]
 
 
 def _key(*parts: object) -> str:
