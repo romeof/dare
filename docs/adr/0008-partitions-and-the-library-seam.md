@@ -1,6 +1,6 @@
 # ADR 0008: partitions, and DARE as a library
 
-Status: accepted
+Status: accepted, amended by ADR 0009, ADR 0013 and ADR 0014
 
 ## Context
 

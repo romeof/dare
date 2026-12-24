@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from dare.errors import ReaderError
 from dare.readers.base import SingleFileReader, common_length, require_columns
 from dare.readers.registry import register_reader
-from dare.schema import Frozen
+from dare.schema import FIXED_WIDTH_DTYPES, Frozen
 
 
 class Hdf5Options(Frozen):
@@ -21,12 +21,14 @@ class Hdf5Reader(SingleFileReader):
     name = "hdf5"
     Options = Hdf5Options
     LIBRARY_ERRORS = (OSError, KeyError)
+    DTYPES = FIXED_WIDTH_DTYPES
     options: Hdf5Options
 
     def _iter_raw(self) -> Generator[dict[str, NDArray[Any]], None, None]:
+        path = self._file()
         # The chunk cache keeps decompressed chunks and their buffers resident, so peak memory would grow with the
         # input; with it off, reads aligned to whole chunks decompress each chunk once.
-        with h5py.File(self._file(), "r", rdcc_nbytes=0) as file:
+        with self.hold(path, lambda: h5py.File(path, "r", rdcc_nbytes=0)) as file:
             group = file[self.options.group]
             if not isinstance(group, h5py.Group):
                 raise ReaderError(self.location, f"{self.options.group!r} is not a group")

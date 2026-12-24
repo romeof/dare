@@ -17,8 +17,11 @@ class ArrowIpcReader(ArrowReader):
     options: MemoryMapOptions
 
     def _iter_raw(self) -> Generator[Any, None, None]:
-        path = str(self._file())
-        with pa.memory_map(path, "r") if self.options.memory_map else pa.OSFile(path, "rb") as source:
+        path = self._file()
+        name = str(path)
+        with self.hold(
+            path, lambda: pa.memory_map(name, "r") if self.options.memory_map else pa.OSFile(name, "rb")
+        ) as source:
             schema = pa.ipc.open_file(source).schema
             require_columns(schema.names, self.columns, self.location)
             included = sorted(schema.get_field_index(name) for name in self.names)

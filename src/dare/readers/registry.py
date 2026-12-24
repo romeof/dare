@@ -56,10 +56,10 @@ def register_reader[R: Reader](cls: type[R]) -> type[R]:
 
 def build_reader(dataset: DatasetSection, batch_rows: int, path: str = SECTION_DATASET) -> Reader:
     """The reader `dataset.reader` names, its built-in module imported on first use, its options validated by its own
-    model. The column contract is checked before the lookup (`check_columns`), and the built reader's declared
-    widenings after it, each of which must name an int column of the contract. A configuration failure is a
-    `ConfigError` at its dotted path under `path`, the section's own; a built-in whose library is not installed raises
-    that `ImportError`."""
+    model. The column contract is checked before the lookup (`check_columns`), each column's dtype against the reader's
+    `DTYPES` after the options, and the built reader's declared widenings after it, each of which must name an int
+    column of the contract. A configuration failure is a `ConfigError` at its dotted path under `path`, the section's
+    own; a built-in whose library is not installed raises that `ImportError`."""
     columns = check_columns(dataset.columns, f"{path}.columns")
     cls = REGISTRY.get(dataset.reader)
     if cls is None and dataset.reader in BUILTIN_MODULES:
@@ -72,6 +72,13 @@ def build_reader(dataset: DatasetSection, batch_rows: int, path: str = SECTION_D
         options = cls.Options.model_validate(dataset.options)
     except ValidationError as exc:
         raise config_error(exc, dataset.options, f"{path}.options") from exc
+    for index, column in enumerate(dataset.columns):
+        if column.dtype not in cls.DTYPES:
+            readable = ", ".join(sorted(cls.DTYPES))
+            raise ConfigError(
+                f"{path}.columns.{index}.dtype",
+                f"reader {cls.name!r} does not read {column.dtype} columns; it reads {readable}",
+            )
     reader = cls(dataset.source, options, dataset.columns, batch_rows)
     _check_widened(reader.widened(), columns, f"{path}.columns")
     return reader

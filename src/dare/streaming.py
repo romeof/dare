@@ -1,11 +1,12 @@
 """Batch streaming: a re-batcher that normalizes any granularity, and a prefetching producer/consumer.
 
-`stream` is the one composition used by every task, dare's two and a project's, and the benchmark. With `prefetch == 0`
-the source runs in the calling thread. With `prefetch > 0` one daemon thread produces: a semaphore bounds the batches in
-flight to `prefetch`, a simple queue carries them and one end marker. Every exception the producer meets reaches the
-consumer as the identical object. When the consumer stops, normally or by an exception, the producer stops too and
-closes the source in its own thread, or a `StreamError` reports a producer that does not stop within
-`PRODUCER_JOIN_TIMEOUT_S` (30 s); an error is never swallowed and a propagating exception is never replaced.
+`stream` is the one composition used by every task that streams, dare's two and a project's (a pulled task opens
+none), and the benchmark. With `prefetch == 0` the source runs in the calling thread. With `prefetch > 0` one daemon
+thread produces: a semaphore bounds the batches in flight to `prefetch`, a simple queue carries them and one end
+marker. Every exception the producer meets reaches the consumer as the identical object. When the consumer stops,
+normally or by an exception, the producer stops too and closes the source in its own thread, or a `StreamError` reports
+a producer that does not stop within `PRODUCER_JOIN_TIMEOUT_S` (30 s); an error is never swallowed and a propagating
+exception is never replaced.
 """
 
 import logging
@@ -16,11 +17,9 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
 
-import numpy as np
-
 from dare.constants import PRODUCER_JOIN_TIMEOUT_S, PRODUCER_POLL_S
-from dare.contract import Batch
-from dare.errors import StreamError
+from dare.contract import Batch, concatenate
+from dare.errors import StreamError, attach, raise_or_attach
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +83,10 @@ class Prefetcher:
         if alive:
             failure = StreamError(f"the producer thread did not stop within {PRODUCER_JOIN_TIMEOUT_S} s")
             logger.error("%s", failure)
-            _raise_or_attach(failure, exc, "stopping the producer failed")
+            raise_or_attach(failure, exc, "stopping the producer failed")
             return
         if pending is not None:
-            _raise_or_attach(pending, exc, "the producer failed after the consumer stopped")
+            raise_or_attach(pending, exc, "the producer failed after the consumer stopped")
 
     def _produce(self) -> None:
         error: BaseException | None = None
@@ -115,14 +114,14 @@ class Prefetcher:
         except BaseException as close_error:  # delivered or attached, never dropped
             if error is None:
                 return close_error
-            _attach(close_error, error, "closing the batch source also failed")
+            attach(close_error, error, "closing the batch source also failed")
         return error
 
     def _close_here(self, propagating: BaseException | None) -> None:
         try:
             self._source.close()
         except BaseException as close_error:  # raised, or attached to the propagating exception
-            _raise_or_attach(close_error, propagating, "closing the batch source failed")
+            raise_or_attach(close_error, propagating, "closing the batch source failed")
 
     def _unreceived(self) -> BaseException | None:
         """The error of the end marker the consumer never took (the producer failed after the consumer stopped). A
@@ -138,17 +137,6 @@ class _End:
     """The producer's last item: `None` after a clean end, else the exception that ended it."""
 
     error: BaseException | None
-
-
-def _raise_or_attach(failure: BaseException, propagating: BaseException | None, message: str) -> None:
-    if propagating is None:
-        raise failure
-    _attach(failure, propagating, message)
-
-
-def _attach(failure: BaseException, target: BaseException, message: str) -> None:
-    logger.error("%s: %r", message, failure)
-    target.add_note(f"{message}: {failure!r}")
 
 
 def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator[Batch, None, None]:
@@ -167,7 +155,7 @@ def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator
             if not batch.rows:
                 continue
             if held and batch.partition != pending[0].partition:
-                yield _concatenate(pending)
+                yield concatenate(pending)
                 pending = []
                 held = 0
             if held == 0 and batch.rows == batch_rows:
@@ -180,17 +168,10 @@ def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator
                 held += take
                 start += take
                 if held == batch_rows:
-                    yield _concatenate(pending)
+                    yield concatenate(pending)
                     pending = []
                     held = 0
         if held:
-            yield _concatenate(pending)
+            yield concatenate(pending)
     finally:
         batches.close()
-
-
-def _concatenate(parts: list[Batch]) -> Batch:
-    """The rows of `parts`, which `rebatch` holds for one partition, as one batch of that partition."""
-    if len(parts) == 1:
-        return parts[0]
-    return Batch({name: np.concatenate([part[name] for part in parts]) for name in parts[0]}, parts[0].partition)

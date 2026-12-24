@@ -6,7 +6,7 @@ arrays to `validate_batch` (through `Reader.batches` and `Reader.read_partition`
 `Batch` and allocates new arrays instead of writing into one.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -88,6 +88,18 @@ def _check_names(found: tuple[str, ...], expected: tuple[str, ...], location: Lo
     if extra:
         raise ContractError(location.at(extra[0]), f"unexpected column(s) {extra}")
     raise ContractError(location, f"columns out of order: {list(found)}, expected {list(expected)}")
+
+
+def concatenate(parts: Sequence[Batch]) -> Batch:
+    """The rows of `parts`, batches of one partition, as one batch of that partition."""
+    if len(parts) == 1:
+        return parts[0]
+    return Batch({name: np.concatenate([part[name] for part in parts]) for name in parts[0]}, parts[0].partition)
+
+
+def empty_batch(columns: tuple[Column, ...], partition: Partition) -> Batch:
+    """A batch of no rows holding the contract's columns in its dtypes, of the partition `partition`."""
+    return Batch({column.name: np.empty(0, dtype=column.numpy_dtype) for column in columns}, partition)
 
 
 def equal_length(shapes: Mapping[str, tuple[int, ...]], location: Location, error: type[LocatedError]) -> int:

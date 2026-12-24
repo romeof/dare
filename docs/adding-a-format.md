@@ -1,5 +1,8 @@
 # Adding a format
 
+Reader sessions, `hold`, `attrs`, `DTYPES` and locations counted within a partition are recorded in [ADR
+0010](adr/0010-reader-sessions.md).
+
 ## The reader contract
 
 A reader receives an opaque `source` string, its own options, the contract columns and the batch size. It answers two
@@ -10,12 +13,42 @@ instead: four hooks in all ([`docs/partitions.md`](partitions.md)). A reader tha
 contract's, an int32 column read as int64, declares it (`widened`), and the manifest records it. The base class
 `Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files in
 natural name order and reports a missing source; it converts each unit, validates it against the contract and numbers
-it, so every error carries `source=… batch=k rows=a-b column=c`; and it wraps the exception classes the reader's
+it, so every error carries `source=… batch=k rows=a-b column=c` (with `partition=p` after the source for a
+partitioned source, the batch and rows counted within it); and it wraps the exception classes the reader's
 library raises on a corrupt or foreign file (`LIBRARY_ERRORS`), keeping the original as the cause. A reader that reads
 its files one after another calls `_begin_file(path)` before opening each, so an error names that file (the Parquet
 reader does, for a part directory). Nothing in the contract assumes a file suffix, a single file, hierarchical keys,
 tree branches or a flat table: the NPY reader reads a directory of files, the Parquet reader a file or a directory of
 part files, the HDF5 reader a group of datasets, the ROOT reader the branches of a tree.
+
+## Handles, attributes and dtypes
+
+A reader opens each file or library handle through `self.hold(key, opener)`, entered by its own `with`: one key names
+one handle and one opener. Outside a session `hold` is `opener()` itself; inside one (`Reader.session`, which `run_task`
+opens around every resource), the first `with` on a key opens the handle and later ones share it, so a session lists the
+source once and opens each file of a streamed or looked-up resource once; a pulled resource, read in a one-pass
+session, reopens a file pulled again after another ([`library.md`](library.md#pulled-partitions)). A held file is
+shared by the session's reads, so a read rewinds it first (`file.seek(0)`). A library that reads ahead on threads of
+its own, as pyarrow's streaming csv and JSON parsers do, may still be reading after its parser closes, and that read
+would move a rewound file's next pass: such a reader gives each pass a view of its own instead
+(`held.get_stream(0, held.size())`, read at its own offsets; `rewound` in the built-in text readers). A file every
+partition reads is held around the per-partition holds, so a one-pass session's sweep never closes it between
+partitions. A held handle's failing close surfaces in one of the three places
+[`docs/partitions.md`](partitions.md#sessions) lists.
+
+A streamed resource's held handle may be opened, read and closed by different threads when the stream prefetches. The
+built-in readers' libraries allow it, each checked opening a file in one thread, reading it in a second and closing it
+in a third; a project reader that serves a `stream` resource under `run_task` holds only handles whose library allows
+another thread, or its task runs at `prefetch_batches: 0`.
+
+A reader returns its source's attributes from `_attrs`, read inside the `with` of their handle: outside a session a held
+handle closes at that `with`'s exit, so a mapping still reading from it fails. Keys are exactly `str` and values
+exactly `str`, `int`, `float`, `bool` or `None`, so an `np.float64` is refused; `attrs()` returns a read-only copy, and
+a reader without `_attrs` has none. A reader declares the column dtypes it reads in `DTYPES`, every one by default; the
+built-ins declare the fixed-width ones, and `build_reader` refuses a contract column of another dtype.
+
+`session`, `hold`, `attrs`, `_begin_partition` and `_located` are reserved: registration refuses a reader that defines
+one, and an instance attribute of that name would hide the method.
 
 ## Walkthrough
 
@@ -25,8 +58,10 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
 [logfmt](https://brandur.org/logfmt), lines of `key=value` pairs.
 
 1. Create `src/dare/readers/logfmt.py`. `SingleFileReader` supplies `_find` for a one-file source; `LIBRARY_ERRORS`
-   lists the exceptions a malformed file raises; `require_columns` runs before the first unit; and each yielded unit
-   owns its memory (never a buffer refilled after the yield, since prefetched units wait in a queue):
+   lists the exceptions a malformed file raises; the file is opened through `self.hold` and rewound, a held file being
+   shared by a session's reads, so the format opens each file once per session, save a pulled file pulled again
+   after another; `require_columns` runs before the first unit; and each yielded unit owns its memory (never a buffer
+   refilled after the yield, since prefetched units wait in a queue):
 
    ```python
    """logfmt reader: one record per line, `key=value` pairs separated by spaces."""
@@ -47,7 +82,9 @@ test, registered there and run through `pipeline.py`. The walkthrough below adds
        LIBRARY_ERRORS = (ValueError,)  # a pair without "=" or a value that does not parse
 
        def _iter_raw(self) -> Generator[dict[str, NDArray[Any]], None, None]:
-           with self._file().open(encoding="utf-8") as file:
+           path = self._file()
+           with self.hold(path, lambda: path.open(encoding="utf-8")) as file:
+               file.seek(0)  # a held file is shared by a session's reads: each starts at the beginning
                records: list[dict[str, str]] = []
                for number, line in enumerate(file):
                    records.append(dict(pair.split("=", 1) for pair in line.split()))

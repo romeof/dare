@@ -11,6 +11,9 @@ dependencies = [
     "numpy>=2.4",
     "pyarrow>=26",
     "pydantic>=2.13,<3",
+    # luigi caps python-daemon below 2.2.0 on Windows only (2.1.2, from 2016); elsewhere the lock takes a current release.
+    "python-daemon>=3; sys_platform != 'win32'",
+    "python-daemon<2.2.0; sys_platform == 'win32'",
     "pyyaml>=6.0",
     "uproot>=5.7.8",
 ]
@@ -29,8 +32,7 @@ requires = ["uv_build>=0.13.10,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv]
-# luigi caps python-daemon below 2.2.0 on Windows only (2.1.2, from 2016); elsewhere the lock takes a current release.
-constraint-dependencies = ["python-daemon>=3; sys_platform != 'win32'"]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/dare/py.typed" }]
 
 [tool.ruff]
 line-length = 120

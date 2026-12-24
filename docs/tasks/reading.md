@@ -5,6 +5,9 @@
 Read the input through its registered reader, check every batch against the data contract, and store the result as the
 pipeline's intermediate, so Preprocessing never touches the input format.
 
+Locations counted within a partition are recorded in [ADR 0010](../adr/0010-reader-sessions.md), and the string dtype
+this task refuses in [ADR 0011](../adr/0011-string-and-date-time-columns.md).
+
 ## Output
 
 `<outputs.root>/reading/<key>/`, published all or nothing:
@@ -16,10 +19,10 @@ pipeline's intermediate, so Preprocessing never touches the input format.
 - `index.json`, for a source of more than one partition: every label in stream order with its rows, a partition
   without rows included ([`docs/partitions.md`](../partitions.md)).
 - `manifest.json`: task, key, the `dataset` and `reading` sections with their hashes; every input file with its
-  absolute path, size and sha256; the output path as configured; the git commit (null in a repository without a
-  commit) and dirty flag of the code, or null outside a repository (the git commands are bounded at 60 s); Python, DARE
-  and dependency versions, rows in and out, start and end times and wall time; the partitions, every label in stream
-  order, and the columns the reader declares widened.
+  absolute path, size and sha256; the output's absolute path when built (a skipped task's summary line names where its
+  target is now); the git commit (null in a repository without a commit) and dirty flag of the code, or null outside a
+  repository (the git commands are bounded at 60 s); Python, DARE and dependency versions, rows in and out, start and
+  end times and wall time; the partitions, every label in stream order, and the columns the reader declares widened.
 
 The key hashes the `dataset` and `reading` sections and every resolved input file's absolute path, size and
 modification time (`src/dare/keys.py`).
@@ -29,7 +32,7 @@ modification time (`src/dare/keys.py`).
 1. `build_reader` makes the reader `dataset.reader` names, its options validated by the reader's own model.
 2. The reader yields its stored units, partition after partition in natural label order; `Reader.batches` converts
    each to NumPy arrays, validates it against the contract (`src/dare/contract.py`) and stamps it with its partition's
-   label.
+   label; an error it locates names that partition and counts the batch and rows within it.
 3. `rebatch` cuts the stream into batches of exactly `reading.batch_rows` rows, the last of each partition shorter; with
    `reading.prefetch_batches > 0` a producer thread reads ahead that many batches (`src/dare/streaming.py`).
 4. Each batch is written as one row group, and a part file closes after 256 of them: a Parquet footer holds the
@@ -47,13 +50,18 @@ Code: `src/dare/stages.py` (`run_reading`), wired as a Luigi task in `src/dare/t
 - A partitioned source (a `PartitionedReader`, [`docs/partitions.md`](../partitions.md)) is read partition by
   partition, in natural label order; a batch never spans two partitions, so the last batch, and row group, of each
   partition is shorter. An empty listing, a label that is not a string or a label listed twice is a located
-  `ReaderError` before any row.
+  `ReaderError` before any row. A located error in a partitioned source names the partition after the source
+  (`partition=<label>`), its batch and rows counted from the start of that partition.
 - The inputs must not change while the task runs: a file added or removed, or a size or modification time that differs
   from the key's fingerprint after the stream, fails the task with a located error naming the file (Logic, step 4).
 - Every contract column must be present (`require_columns`), with the declared dtype in native (little-endian) byte
   order (convert a big-endian array first), as 1-D arrays of equal length. Columns outside the contract are ignored.
 - Only nullable float columns may hold missing values (NaN, or a null in a text format); a missing value elsewhere is a
   located error.
+- A `string` column is refused at startup: this task stores fixed-width columns only ("dare's own tasks store
+  fixed-width columns only: a string column needs a project task"), and no built-in reader reads one ("reader 'parquet'
+  does not read string columns; it reads bool, float32, float64, int32, int64"). A project's task reads strings through
+  a reader of its own ([`docs/library.md`](../library.md#string-and-date-time-columns)).
 - JSON Lines has no header: a contract key absent from a row reads as a null.
 - CSV and JSON Lines are parsed in blocks of `dataset.options.block_size` bytes (default 64 KiB), and a row may cross at
   most one block boundary: a row longer than one block fails as a library error ("straddling object straddles two
@@ -81,7 +89,8 @@ Code: `src/dare/stages.py` (`run_reading`), wired as a Luigi task in `src/dare/t
 - A zero-row input writes one part file with the schema and no rows. A 0-byte or blank (whitespace-only) JSON Lines
   file and a header-only CSV are zero-row inputs; a 0-byte CSV fails as a library error (no header).
 - Library failures (a truncated, corrupt or foreign file, unparseable text) are raised as `ReaderError` naming the
-  source (the part file, for a Parquet part directory), batch and rows, with the library's exception as the cause.
+  source (the part file, for a Parquet part directory), the partition of a partitioned source, and the batch and rows,
+  counted in the reader's units within that partition, with the library's exception as the cause.
 - One run per outputs root: two runs sharing a root may build the same key at once; the one that publishes second fails
   with a located `TargetError`, and its summary reports only its own work. Two runs that sweep one leftover at once may
   also fail with a raw `FileNotFoundError`. The sweep asks this machine's processes only: on an outputs root shared
@@ -102,7 +111,7 @@ Every key is validated at startup; an unknown key is refused.
 | `dataset.options.block_size` | csv, jsonl: bytes parsed per block | int | 65,536 | 1 to 2^31 - 1 |
 | `dataset.columns` | the data contract, one entry per column | list | required | at least one column; unique names |
 | `dataset.columns[i].name` | the column's name in the source | string | required | unique |
-| `dataset.columns[i].dtype` | the column's dtype | string | required | `int64`, `int32`, `float64`, `float32`, `bool` |
+| `dataset.columns[i].dtype` | the column's dtype | string | required | `int64`, `int32`, `float64`, `float32`, `bool` (`string` in a project's task only) |
 | `dataset.columns[i].role` | what the column holds | string | required | `time`, `key`, `value` |
 | `dataset.columns[i].nullable` | whether NaN marks a missing value | bool | `false` | `true` on float columns only |
 | `dataset.columns[i].unit` | the unit, shown by `dev/scripts/describe.py` | string | none | any |

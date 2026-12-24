@@ -1,13 +1,14 @@
 """Content-addressed task keys: each key hashes everything its task's output depends on.
 
-`tasks`, `stages.produce` and `dev/scripts/describe.py` compose keys only through these functions.
+`tasks`, `stages.produce`, `stages.run_task`, `stages.task_target` and `dev/scripts/describe.py` compose keys only
+through these functions.
 """
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from dare.constants import KEY_HEX_CHARS
+from dare.constants import KEY_HEX_CHARS, LINK_FINGERPRINT, LINK_UPSTREAMS
 from dare.readers import build_reader
 from dare.schema import DatasetSection, Frozen, PreprocessingSection, StreamSection, canonical_hash
 
@@ -18,6 +19,14 @@ class InputStat(NamedTuple):
     path: str  # resolved and absolute
     size: int
     mtime_ns: int
+
+
+class Links(NamedTuple):
+    """The link of a task reading several upstream targets: the fingerprint of the files of the resources no upstream
+    is named for, and the key of each named upstream target by its resource's name."""
+
+    fingerprint: tuple[InputStat, ...]
+    upstreams: Mapping[str, str]
 
 
 def input_fingerprint(dataset: DatasetSection, reading: StreamSection) -> tuple[InputStat, ...]:
@@ -48,22 +57,46 @@ def preprocessing_key(reading_key: str, section: PreprocessingSection) -> str:
 def task_key(
     dataset: DatasetSection, stream: StreamSection, link: tuple[InputStat, ...] | str, sections: Mapping[str, Frozen]
 ) -> str:
-    """The key of a project task's output: its dataset and stream sections, its link to what it reads, and the
-    project's sections by name. The link is the input fingerprint (`stat_inputs` of the files its reader resolves) of a
-    task reading a source, or the upstream target's key of a task reading one: a change of any of them, the contract,
-    a reader option or the batch size included, gives a new key."""
-    link_part = link if isinstance(link, str) else _fingerprint_part(link)
-    return _key(
-        dataset.content_hash,
-        stream.content_hash,
-        link_part,
-        {name: sections[name].content_hash for name in sorted(sections)},
-    )
+    """The key of a project task's output run through `stages.produce`: its dataset and stream sections, its link to
+    what it reads, and the project's sections by name. The link is the input fingerprint (`stat_inputs` of the files
+    its reader resolves) of a task reading a source, or the upstream target's key of a task reading one: a change of any
+    of them, the contract, a reader option or the batch size included, gives a new key."""
+    return _key(dataset.content_hash, stream.content_hash, _link_part(link), _section_hashes(sections))
+
+
+def bundle_key(
+    inputs: Mapping[str, Frozen],
+    stream: StreamSection,
+    link: tuple[InputStat, ...] | str | Links,
+    sections: Mapping[str, Frozen],
+) -> str:
+    """The key of a project task's output run through `stages.run_task`: every resource's section by name (its access
+    mode and rules included), the stream section, the link (the fingerprint of every resource's files; the one upstream
+    target's key; or, over several upstream targets, `Links`: each named upstream's key and the fingerprint of the
+    other resources' files) and the project's sections by name; the order a bundle or its upstreams are written in
+    changes nothing."""
+    return _key(_section_hashes(inputs), stream.content_hash, _link_part(link), _section_hashes(sections))
 
 
 def target_dir(root: Path, task: str, key: str) -> Path:
     """Where a task's output with this key lives: `<root>/<task>/<key>`."""
     return root / task / key
+
+
+def _link_part(link: tuple[InputStat, ...] | str | Links) -> str | list[dict[str, object]] | dict[str, object]:
+    """A task's link as a key hashes it: an upstream key as given, `Links` as its fingerprint's part beside the
+    upstream keys by name, an input fingerprint by `_fingerprint_part` (a `Links` is a tuple too, so it is tested
+    first)."""
+    if isinstance(link, str):
+        return link
+    if isinstance(link, Links):
+        return {LINK_FINGERPRINT: _fingerprint_part(link.fingerprint), LINK_UPSTREAMS: dict(link.upstreams)}
+    return _fingerprint_part(link)
+
+
+def _section_hashes(sections: Mapping[str, Frozen]) -> dict[str, str]:
+    """Each section's content hash by name, in sorted name order."""
+    return {name: sections[name].content_hash for name in sorted(sections)}
 
 
 def _fingerprint_part(fingerprint: tuple[InputStat, ...]) -> list[dict[str, object]]:

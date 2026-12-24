@@ -95,7 +95,7 @@ def test_bad_dtype(tmp_path: Path) -> None:
     columns = copy.deepcopy(BASE["dataset"]["columns"])
     columns[0]["dtype"] = "int128"
     config = with_columns(tmp_path, *columns)
-    message = "Input should be 'int64', 'int32', 'float64', 'float32' or 'bool' (got 'int128': str)"
+    message = "Input should be 'int64', 'int32', 'float64', 'float32', 'bool' or 'string' (got 'int128': str)"
     fails(config, f"{config}: dataset.columns.0.dtype: {message}")
 
 

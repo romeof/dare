@@ -18,9 +18,9 @@ import luigi.task_register
 from luigi.execution_summary import LuigiStatusCode
 
 from dare import atomic
-from dare.constants import TASK_PREPROCESSING, TASK_READING
+from dare.constants import TASK_PREPROCESSING, TASK_READING, TASK_SUMMARY_FORMAT
 from dare.keys import InputStat, input_fingerprint, preprocessing_key, reading_key, target_dir
-from dare.provenance import Manifest, manifest_path, read_manifest
+from dare.provenance import Manifest, manifest_path, reused_manifest
 from dare.readers import build_reader
 from dare.schema import DatasetSection, Frozen, PreprocessingSection, StreamSection, Workflow
 from dare.stages import run_preprocessing, run_reading
@@ -191,12 +191,12 @@ def _summarize(order: list[DareTask], complete_before: dict[DareTask, bool], log
             valid = False
             continue
         elif complete_before[task]:
-            status, manifest = "skipped", read_manifest(target)
+            status, manifest = "skipped", reused_manifest(target)
         else:
             logger.info("%s incomplete: %s was published by another process during this run", task.task_family, target)
             continue
         logger.info(
-            "%s %s: %.3f s, %d -> %d rows, %s",
+            TASK_SUMMARY_FORMAT,
             task.task_family,
             status,
             manifest.wall_s,

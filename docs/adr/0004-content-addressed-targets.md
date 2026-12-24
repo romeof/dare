@@ -1,6 +1,6 @@
 # ADR 0004: content-addressed targets, published atomically
 
-Status: accepted, amended by ADR 0008
+Status: accepted, amended by ADR 0008, ADR 0009, ADR 0015 and ADR 0016
 
 ## Context
 

@@ -1,10 +1,15 @@
 """Provenance: the manifest written beside every task output.
 
-It records what produced the output: the task, its key and upstream key, its configuration sections and their hashes,
-its inputs with their sha256, the code (git commit and dirty flag of the repository holding the running package, the
-commit null before the first one; or null), the Python, package and dependency versions, the row counts, the timings,
-the labels of the output's partitions and the columns its reader declared widened. The last two have defaults, so a
-manifest written before they existed loads as one flat partition with no widening.
+It records what produced the output: the task, its key and upstream key, the target's absolute path, its configuration
+sections and their hashes, its inputs with their sha256, the code (git commit and dirty flag of the repository holding
+the running package, the commit null before the first one; or null), the Python, package and dependency versions, the
+row counts, the timings, the labels of the output's partitions and the columns its reader declared widened, and, for a
+task over resources, each resource's access mode, files and widenings, the keys of the upstream targets its resources
+are read from, by resource, and the state of the project's own code and the versions of the packages it names. The
+fields added since the first manifest have defaults, so a manifest written before them loads as one flat partition
+with no widening, resource, named upstream or project; `resources`, `upstream_keys` and `project` are written only when
+set, so every other manifest keeps its fields. `built`, whether the call returning the manifest built the target, is
+never written.
 """
 
 import hashlib
@@ -14,15 +19,25 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import requires, version
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from dare.atomic import read_json_object, write_json
-from dare.constants import FLAT_PARTITION, GIT_NO_SUCH_REVISION, GIT_NOT_A_REPOSITORY, GIT_TIMEOUT_S, MANIFEST_FILE
+from dare.constants import (
+    FLAT_PARTITION,
+    GIT_NO_SUCH_REVISION,
+    GIT_NOT_A_REPOSITORY,
+    GIT_TIMEOUT_S,
+    MANIFEST_ADDED,
+    MANIFEST_BUILT,
+    MANIFEST_FILE,
+    PROJECT_GIT,
+    PROJECT_VERSIONS,
+)
 from dare.contract import Partition
 from dare.errors import ProvenanceError, TargetError, describe_error
 from dare.schema import Frozen
@@ -52,6 +67,12 @@ class Manifest:
     # Factories: a dataclass refuses a mutable default, such as a list, when the class is created.
     partitions: list[Partition] = field(default_factory=lambda: [FLAT_PARTITION])
     widened: list[str] = field(default_factory=list)
+    resources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    upstream_keys: dict[str, str] = field(default_factory=dict)
+    project: dict[str, Any] = field(default_factory=dict)
+    # Whether this call built the target: kept out of equality, so a target built and the same target reused compare
+    # equal, and never written (`write_manifest`), so a target read back says reused.
+    built: bool = field(default=False, compare=False)
 
 
 class Started(NamedTuple):
@@ -63,6 +84,14 @@ class Started(NamedTuple):
 
 def start_clock() -> Started:
     return Started(datetime.now(UTC), time.perf_counter())
+
+
+class Project(NamedTuple):
+    """What a project's call names of its own provenance: the directory whose repository state its manifest records
+    (resolved at the call), or None, and the versions of the packages it names."""
+
+    code: Path | None
+    versions: dict[str, str]
 
 
 def build_manifest(
@@ -78,14 +107,25 @@ def build_manifest(
     started: Started,
     partitions: Sequence[Partition] = (FLAT_PARTITION,),
     widened: Sequence[str] = (),
+    resources: Mapping[str, Mapping[str, Any]] | None = None,
+    upstream_keys: Mapping[str, str] | None = None,
+    project: Project | None = None,
 ) -> Manifest:
-    """The manifest of a task whose work began at `started` and ends now, over the partitions `partitions`, its reader
-    declaring the columns `widened` widened."""
+    """The manifest of a task built in this call, `built` set, whose work began at `started` and ends now, over the
+    partitions `partitions`, its reader declaring the columns `widened` widened, `output` recorded resolved;
+    `resources` describes each resource of a task over resources by name, `upstream_keys` names the key of each
+    upstream target by the resource read from it, and `project` gives the project's code, whose repository state is
+    read now, as DARE's own is, and the versions of the packages it names."""
+    state: dict[str, Any] = {}
+    if project is not None and project.code is not None:
+        state[PROJECT_GIT] = git_state(project.code)
+    if project is not None and project.versions:
+        state[PROJECT_VERSIONS] = dict(project.versions)
     return Manifest(
         task=task,
         key=key,
         upstream_key=upstream_key,
-        output=str(output),
+        output=str(output.resolve()),
         sections={name: section.model_dump(mode="json") for name, section in sections.items()},
         section_hashes={name: section.content_hash for name, section in sections.items()},
         inputs=[_describe_input(path) for path in inputs],
@@ -99,11 +139,29 @@ def build_manifest(
         wall_s=time.perf_counter() - started.counter,
         partitions=list(partitions),
         widened=list(widened),
+        resources={name: dict(resource) for name, resource in (resources or {}).items()},
+        upstream_keys=dict(upstream_keys or {}),
+        project=state,
+        built=True,
     )
 
 
 def write_manifest(directory: Path, manifest: Manifest) -> None:
-    write_json(manifest_path(directory), asdict(manifest))
+    """The manifest as JSON; each field of `MANIFEST_ADDED` left out while empty, so a task that sets none writes the
+    fields an earlier dare reads, and `built` never written."""
+    data = asdict(manifest)
+    del data[MANIFEST_BUILT]
+    for name in MANIFEST_ADDED:
+        if not data[name]:
+            del data[name]
+    write_json(manifest_path(directory), data)
+
+
+def reused_manifest(target: Path) -> Manifest:
+    """What an entry returns for the existing target `target`: its manifest, `output` re-stated as the target's current
+    absolute path (the file keeps the path it was built at, which a moved or re-linked outputs root no longer names) and
+    `built` false, whatever the file holds."""
+    return replace(read_manifest(target), output=str(target.resolve()), built=False)
 
 
 def read_manifest(directory: Path) -> Manifest:
@@ -168,7 +226,13 @@ def _git(git: str, directory: Path, *args: str) -> subprocess.CompletedProcess[s
 def package_versions() -> dict[str, str]:
     """DARE's installed version and the versions of its runtime dependencies, named by its own package metadata."""
     names = sorted({_requirement_name(requirement) for requirement in requires(PACKAGE) or ()})
-    return {PACKAGE: version(PACKAGE), **{name: version(name) for name in names}}
+    return versions_of((PACKAGE, *names))
+
+
+def versions_of(names: Iterable[str]) -> dict[str, str]:
+    """The installed version of each named distribution, in the names' order; one not installed is importlib's
+    `PackageNotFoundError`."""
+    return {name: version(name) for name in names}
 
 
 def _requirement_name(requirement: str) -> str:

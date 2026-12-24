@@ -1,15 +1,17 @@
-"""The entry-point layer shared by `pipeline.py` and `dev/scripts/describe.py`: arguments, startup, error boundary."""
+"""The entry-point layer of `pipeline.py`, `dev/scripts/describe.py` and a project's own entry point: arguments,
+startup over a root model, error boundary."""
 
 import argparse
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import overload
 
 from dare import logconfig
-from dare.config import load_workflow
+from dare.config import load_config
 from dare.errors import DareError
-from dare.schema import LoggingSection, Workflow
+from dare.schema import Frozen, LoggingSection, Workflow
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +38,34 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def start(args: argparse.Namespace) -> Workflow:
-    """Logging from the defaults (so a configuration error has a handler), the validated workflow, then logging from
-    its own section."""
+@overload
+def start(args: argparse.Namespace) -> Workflow: ...
+
+
+@overload
+def start[M: Frozen](args: argparse.Namespace, model: type[M]) -> M: ...
+
+
+def start(args: argparse.Namespace, model: type[Frozen] = Workflow) -> Frozen:
+    """Logging from the defaults (so a configuration error has a handler), the validated root `model` (dare's workflow
+    by default, or a project's root), then logging from the root's one `LoggingSection` field, found by type: a root
+    without one keeps the defaults, and one with two is a `ValueError`."""
     logconfig.setup(LoggingSection())
-    workflow = load_workflow(args.config, args.overlay, args.sets)
-    logconfig.setup(workflow.logging)
-    return workflow
+    root = load_config(model, args.config, args.overlay, args.sets)
+    sections = {name: value for name, value in root if isinstance(value, LoggingSection)}
+    if len(sections) > 1:
+        raise ValueError(f"a root holds one logging section; {type(root).__name__} holds {', '.join(sections)}")
+    if sections:
+        (section,) = sections.values()
+        logconfig.setup(section)
+    return root
 
 
 @contextmanager
 def exit_on_error() -> Iterator[None]:
     """The boundary of an entry point: a `DareError` becomes one located ERROR line and exit code 1, without a
-    traceback; every other exception propagates."""
+    traceback (a graph's `GraphError` one line naming its failed tasks with their errors and its blocked ones); every
+    other exception propagates."""
     try:
         yield
     except DareError as exc:

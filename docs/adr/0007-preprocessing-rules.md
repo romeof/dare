@@ -1,6 +1,6 @@
 # ADR 0007: three rule families, output independent of the batch size
 
-Status: accepted
+Status: accepted, amended by ADR 0012
 
 ## Context
 
@@ -9,7 +9,7 @@ the same result for any batch size. Rules can interact: a row may be missing, ou
 
 ## Decision
 
-`src/dare/rules.py` applies three configurable families in fixed order, rules in configuration order within a family:
+`src/dare/rules/` applies three configurable families in fixed order, rules in configuration order within a family:
 
 1. **Missing values**, per nullable float column: `drop` the row, `fill` with a constant, or `keep` it.
 2. **Range**, per int or float column: drop a row outside `[min, max]`. NaN is left to the missing-value rule (the mask

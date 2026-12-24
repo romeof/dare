@@ -2,6 +2,7 @@
 `batch_rows` rows; and the part helpers it shares with dare's reader of its own targets."""
 
 from collections.abc import Generator, Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ class ParquetReader(ArrowReader):
         for path in self.resolve():
             if parts:
                 self._begin_file(path)
-            with open_part(path) as file:
+            with self.hold(path, partial(open_part, path)) as file:
                 require_columns(file.schema_arrow.names, self.columns, self.location)
                 for group in range(file.num_row_groups):
                     yield from group_batches(file, group, self.batch_rows, self.names)

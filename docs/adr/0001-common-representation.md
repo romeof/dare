@@ -1,6 +1,6 @@
 # ADR 0001: one common representation, a batch of NumPy columns
 
-Status: accepted, amended by ADR 0008
+Status: accepted, amended by ADR 0008 and ADR 0011
 
 ## Context
 

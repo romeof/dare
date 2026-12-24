@@ -2,8 +2,10 @@
 model, dare's `Workflow` or a project's own.
 
 Every failure is a `ConfigError` naming the source that supplied the offending value: a file, `--set`, or the merged
-config when no single source did (a missing key). Validation, the cross-field checks and, for every dataset section of
-the root, the reader lookup, its options and the column contract all run here, before any task object exists.
+config when no single source did (a missing key). Validation, the cross-field checks and, for every dataset section,
+resource and bundle of resources of the root, the reader lookup, its options and the column contract, the bundle's and
+the rules' checks, and the lookup of every top-level logging section's format all run here, before any task object
+exists.
 """
 
 import copy
@@ -14,10 +16,12 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from dare.constants import LOOKUP_BATCH_ROWS, MERGED_SOURCE, SET_SOURCE
+from dare.constants import LOGGING_FORMAT, LOOKUP_BATCH_ROWS, MERGED_SOURCE, SET_SOURCE
 from dare.errors import ConfigError
+from dare.inputs import Resource, build_resource, build_resources, check_bundle
+from dare.logconfig import formatter
 from dare.readers import build_reader
-from dare.schema import DatasetSection, Frozen, Workflow, config_error
+from dare.schema import DatasetSection, Frozen, LoggingSection, Workflow, config_error
 
 _HINT = "; every rule family is a list: change rules through an overlay"
 
@@ -34,7 +38,11 @@ def load_config[M: Frozen](model: type[M], config: Path, overlays: Sequence[Path
     Mappings merge recursively; lists and scalars replace. A failure is raised as a `ConfigError` rendered
     `<source>: <dotted.path>: <message>`. The reader of every top-level field holding a `DatasetSection` is built here
     at that field's path (its name looked up, its options validated, the column contract checked), then dropped, so an
-    unknown reader name, a bad option or a bad contract fails with its located source before any task exists.
+    unknown reader name, a bad option or a bad contract fails with its located source before any task exists. A
+    top-level `Resource` is built with its rules (`<field>.rules`); a top-level non-empty mapping of resources is one
+    task's bundle, checked to be driven by exactly one of them, streamed or pulled, each built at `<field>.<name>`
+    (resources several tasks share are separate top-level fields). A top-level `LoggingSection`'s format must be
+    registered (`logconfig.register_format`), else it fails at `<field>.format`.
     """
     merged = _Merged()
     for path in (config, *overlays):
@@ -48,12 +56,26 @@ def load_config[M: Frozen](model: type[M], config: Path, overlays: Sequence[Path
     except ConfigError as exc:
         raise merged.locate(exc) from exc
     for name, value in root:
-        if isinstance(value, DatasetSection):
-            try:
-                build_reader(value, LOOKUP_BATCH_ROWS, path=name)
-            except ConfigError as exc:
-                raise merged.locate(exc) from exc
+        try:
+            _check_field(value, name)
+        except ConfigError as exc:
+            raise merged.locate(exc) from exc
     return root
+
+
+def _check_field(value: object, path: str) -> None:
+    """The load-time build of a top-level field at `path`: a resource, then a bundle of resources, then a dataset
+    section (a `Resource` is one, so it is tested first, else its rules would go unchecked); a logging section's format
+    is looked up."""
+    if isinstance(value, Resource):
+        build_resource(value, LOOKUP_BATCH_ROWS, path)
+    elif isinstance(value, Mapping) and value and all(isinstance(item, Resource) for item in value.values()):
+        check_bundle(value, path)
+        build_resources(value, LOOKUP_BATCH_ROWS, path)
+    elif isinstance(value, DatasetSection):
+        build_reader(value, LOOKUP_BATCH_ROWS, path=path)
+    elif isinstance(value, LoggingSection):
+        formatter(value.format, f"{path}.{LOGGING_FORMAT}")
 
 
 class _Merged:

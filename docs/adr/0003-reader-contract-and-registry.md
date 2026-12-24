@@ -1,6 +1,6 @@
 # ADR 0003: one reader contract, readers registered by name
 
-Status: accepted, amended by ADR 0008
+Status: accepted, amended by ADR 0008 and ADR 0010
 
 ## Context
 

@@ -1,7 +1,9 @@
 # Testing
 
-`uv run pytest -q` runs the suite in about 40 s on the machine of the README's [Performance](../README.md#performance)
-section; coverage is printed, not enforced. The tests sit at the boundaries, each module answering one question:
+`uv run pytest -q` ran the suite in about 40 s on the machine of the README's [Performance](../README.md#performance)
+section, measured before this version's tests were added, and runs it with them, 769 tests, in about 90 s on
+Linux x86-64 under Python 3.13; coverage is printed, not enforced. The tests sit at the boundaries, each module
+answering one question:
 
 | Module | Question |
 |---|---|
@@ -17,15 +19,34 @@ section; coverage is printed, not enforced. The tests sit at the boundaries, eac
 | `dev/tests/test_tasks.py` | Does Luigi rerun only what changed, nothing on an identical rerun, everything with `--force`, and reuse an output whose input kept its size and modification time (the documented limit); does Reading check its inputs against the fingerprint its key hashed, and does the Preprocessing target derive from that same Reading key? |
 | `dev/tests/test_pipeline.py` | Does the example match the hand-derived oracle, with the right summary, exit codes, error lines and log formats; is a folder without a manifest invalid, while one holding a copied manifest is skipped and its downstream task fails before its build; is a target another run published reported as that run's, and a task Luigi ran as a copy (`[core] parallel_scheduling`) as this run's; is a corrupt manifest one located error line? |
 | `dev/tests/test_plugin.py` | Does a reader defined only in a test run through the full pipeline, and is a built-in reader's name refused to any other class, its module loaded or not; does the unknown-reader message name a registered plugin? |
-| `dev/tests/test_api.py` | Is `dare.__all__` the published list, does `dir(dare)` give the same, does every name resolve, do the sample project and its tests import DARE through it alone, does importing `dare` load no format library and no workflow engine, and does `run_workflow` run a workflow built in code, refuse an unknown reader before any target and order its tasks upstream first? |
+| `dev/tests/test_api.py` | Is `dare.__all__` the published list, does `dir(dare)` give the same, does every name resolve, do the sample projects (`stations.py`, `basins.py`, `orchards.py`) and their tests import DARE through it alone, does importing `dare` load no format library and no workflow engine, and does `run_workflow` run a workflow built in code, refuse an unknown reader before any target and order its tasks upstream first? |
 | `dev/tests/test_project.py` | Does a project outside the package run its task from files and from code, under one key on every platform, through `produce`: every row reaching its consumer once, one partition per batch, in order; its target published all or nothing with its manifest; nothing rerun, a new key for a changed section or input, a failure for an input changed during the stream; a second task over the first's target, keyed by its upstream; every refusal (a task name, a reserved section, a source outside the upstream, a consumer writing the manifest, a streamed partition the first listing lacks) and every located configuration error as documented; and does `docs/library.md` hold the module's text? |
+| `dev/tests/test_resources.py` | Does a task run through `run_task` stream one resource and serve the others by lookup, as a table and as attributes, under a key every resource and file enters and the bundle's order does not; does it publish all or nothing, every held handle closed once, whatever fails and wherever a close fails; does a session list each source once and open each file once, for every built-in reader over a flat source, for the sample's reader over one file of several partitions, and across threads; is every refusal and located error as documented; and does `docs/library.md` hold the `basins.py` text? |
+| `dev/tests/test_families.py` | Does a family registered outside the package clean a `run_task` stream; are bad registrations, family keys, parameters, columns, claims and repeated ids refused at load and in code at their paths; does `build_rules` bind each rule once; do keyless ordering per partition, `on_violation: fail`, rules over several columns, open int sides and NaT times behave as documented for any batch size; does `Tally` refuse every breach of a family's contract; does DARE's own preprocessing run through the package and locate a failing rule? |
+| `dev/tests/test_strings.py` | Does the contract admit variable-width strings and refuse fixed-width text and objects, does re-batching keep them, do DARE's workflow and every built-in reader refuse a string column, is a reader's `DTYPES` enforced, and do date-times travel as int64 columns, NaT included? |
+| `dev/tests/test_keys.py` | Does `task_key` still give the keys pinned from the version before this one, so a project's targets keep their keys? |
 | `dev/tests/test_partitions.py` | Are a bad listing, an override of a final, a partition hook on a flat reader and a widening of no int column refused; are the labels streamed in natural order and re-read whole, identically, in a spawned process too; does re-batching cut at every label change; do Reading and Preprocessing keep every partition and its index, empty ones included; does DARE's target reader refuse every inconsistent index; does the upstream key link a second task; is a manifest written before partitions read as one flat partition? |
+| `dev/tests/test_protocol.py` | Does the third sample run end to end through the public API: its tasks upstream first, all reused on a second run and said so, a changed section renewing its task and the task reading it only, a failure carried into one `GraphError` with nothing published downstream and no staging directory left; do pulled partitions equal their source in any order and in a spawned process; is each consumer told one end per listed partition and one `abort` per failure while its staging directory exists; do `task_target`, `rebuild`, the project's provenance and `output` behave as documented? |
+| `dev/tests/test_graph.py` | Does `run_graph` run upstream first, carry a failure past the tasks that do not read it, block its readers, raise one `GraphError` holding every outcome, let an interrupt or a logging error propagate at once with each carried failure as a note, and log one line per task in run order? |
+| `dev/tests/test_entry.py` | Does a project's entry point built from `cli` exit 1 with one located line on a configuration error, select a registered log format, refuse an unknown one at load and in `setup` with logging left as it was, and keep or refuse a root's logging sections as documented? |
+| `dev/tests/test_upstreams.py` | Are the keys of a task over several upstream targets pinned, is a bad mapping refused before any source is resolved, a file outside its own named target refused, and does a mixed link check its fingerprinted files only? |
+| `dev/tests/test_guides.py` | Does `docs/library.md` hold the `orchards.py` text, and is every code block of `docs/adding-a-rule-family.md` code of `basins.py`? |
 | `dev/tests/test_boundaries.py` | Does no workflow module name a format or a format library, does no module of the package but the task module import Luigi, and does importing the reader package load no format library? |
 | `dev/tests/test_data.py` | Do the committed examples match their checksums and their regeneration, and does the generator remove a stale checksum file before its moves? |
+| `dev/tests/test_docs.py` | Does every repository path the README and `docs/` name in their prose, as a code span or a relative link, exist? |
 | `dev/tests/test_describe.py`, `dev/tests/test_benchmark.py`, `dev/tests/test_logconfig.py`, `dev/tests/test_provenance.py` | Do the scripts, the logging setup and the manifest work as documented, with bounded subprocesses, the git state of a repository without a commit, located errors for a corrupt manifest or report, and `describe.py --no-count` stopping after the head while the default reads and checks every row? |
 
-`dev/tests/stations.py` holds no test: it is the sample project of [`docs/library.md`](library.md), which the three
-modules above run.
+`dev/tests/stations.py`, `dev/tests/basins.py` and `dev/tests/orchards.py` hold no test: they are the sample projects
+of [`docs/library.md`](library.md). `test_api.py`, `test_project.py`, `test_partitions.py` and `test_families.py` run
+the first; `test_api.py`, `test_resources.py`, `test_families.py` and `test_strings.py` the second; `test_api.py`,
+`test_protocol.py`, `test_entry.py`, `test_upstreams.py` and `test_guides.py` the third.
+
+Resources, `run_task` and the bundle key ([ADR 0009](adr/0009-resources-and-run-task.md)), reader sessions ([ADR
+0010](adr/0010-reader-sessions.md)), string columns ([ADR 0011](adr/0011-string-and-date-time-columns.md)) and the rule
+registry ([ADR 0012](adr/0012-registered-rule-families.md)) are tested by `test_resources.py`, `test_strings.py`,
+`test_families.py` and `test_keys.py`; the consumer's notices, pulling, the task graph, keys, provenance and entry
+points ([ADR 0013](adr/0013-consumer-protocol.md) to [ADR 0017](adr/0017-entry-points-and-log-formats.md)) by the
+five modules this version adds.
 
 The benchmark is a script, never part of the test run: `dev/tests/test_benchmark.py` only exercises its wiring at the
 smallest scale. CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs the README's getting-started

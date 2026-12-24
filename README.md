@@ -24,7 +24,14 @@ batches and stores it; Preprocessing drops or fills missing values, enforces val
 out-of-order records per key, and reports exactly what each rule did. Nothing follows Preprocessing: DARE makes no
 assumption about the analysis. A project can also use it as a library for tasks of its own: the project writes a
 reader, its configuration sections and a consumer of the validated batches, and DARE streams them partition by
-partition and publishes the consumer's output under a key with a manifest ([`docs/library.md`](docs/library.md)).
+partition and publishes the consumer's output under a key with a manifest. Through `run_task`, a task reads named
+resources, one streamed or pulled and the others by lookup, as a table or as attributes, and cleans the stream with
+rule families registered beside DARE's own; its consumer is told where each partition ends and when the run fails.
+`run_graph` runs a project's tasks upstream first and carries a failure past the tasks that do not read it
+([`docs/library.md`](docs/library.md); the terms in [`docs/glossary.md`](docs/glossary.md)). Resources ([ADR
+0009](docs/adr/0009-resources-and-run-task.md)), reader sessions ([ADR 0010](docs/adr/0010-reader-sessions.md)),
+string columns ([ADR 0011](docs/adr/0011-string-and-date-time-columns.md)) and registered rule families ([ADR
+0012](docs/adr/0012-registered-rule-families.md)) have records of their own.
 
 It is meant to be read and reused as the starting point of a data project: every design decision has a short record of
 why and what it costs ([`docs/adr/`](docs/adr/)), and every practice points to the file that applies it
@@ -81,24 +88,31 @@ report and a manifest.
   second run skips both tasks; the third skips Reading and reruns only Preprocessing:
 
   ```
-  INFO pipeline: Reading ran: 0.120 s, 2000 -> 2000 rows, data\output\reading\…
-  INFO pipeline: Preprocessing ran: 0.101 s, 2000 -> 1992 rows, data\output\preprocessing\…
+  INFO pipeline: Reading ran: 0.120 s, 2000 -> 2000 rows, …\data\output\reading\…
+  INFO pipeline: Preprocessing ran: 0.101 s, 2000 -> 1992 rows, …\data\output\preprocessing\…
   INFO pipeline: Reading skipped: …
   INFO pipeline: Preprocessing skipped: …
   INFO pipeline: Reading skipped: …
   INFO pipeline: Preprocessing ran: …
   ```
 
-  A skipped task's line shows the reused output's recorded time and path.
+  A skipped task's line shows the reused output's recorded time and current path.
 
-- **Tests:** `uv run pytest -q` runs 454 tests in about 40 s on the machine of [Performance](#performance), with 100 %
-  line coverage of the package on Windows (the Win32 process check runs only there); what each test module proves is in
-  [`docs/testing.md`](docs/testing.md).
+- **Tests:** `uv run pytest -q` runs 769 tests (counted on Linux x86-64 under Python 3.13 for this version). The
+  time, about 40 s, and the 100 % line coverage of the package on Windows (the Win32 process check runs only there) were
+  measured on the machine of [Performance](#performance) before this version's tests were added; what each test module
+  proves is in [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
   registration and its test.
-- **As a library:** [`docs/library.md`](docs/library.md) shows a complete project on the public API: a reader of a
-  source of many partitions, its own configuration section, a consumer that writes its output and the task run through
-  `dare.produce`; `dare.run_workflow` runs DARE's own two tasks from code.
+- **A new rule family:** [`docs/adding-a-rule-family.md`](docs/adding-a-rule-family.md) walks through the sample's
+  family, its parameters, its registration, its load-time check and its work on each batch.
+- **As a library:** [`docs/library.md`](docs/library.md) shows three complete projects on the public API. One has a
+  reader of a source of many partitions, its own configuration section, a consumer that writes its output and the task
+  run through `dare.produce`; the second runs its task through `dare.run_task` over named resources, a stream cleaned
+  by DARE's rules and a rule family of its own, a lookup, a table and attributes; the third runs three tasks as a
+  graph through `dare.run_graph` from a command line of its own, one task pulling its partitions and handing one to
+  a spawned process, one reading the targets of the other two. `dare.run_workflow` runs DARE's own two tasks from
+  code.
 
 ## 3. Technical aspects demonstrated
 
@@ -115,10 +129,14 @@ report and a manifest.
   is at fault, its dotted path.
 - **Concurrency:** a bounded producer/consumer thread that re-raises the producer's original exception and stops with
   its consumer, or reports a `StreamError` when it does not stop within 30 s.
+- **Task protocol:** a project's tasks run as a graph, upstream first, a failure carried past the tasks that do not
+  read it and raised as one error holding every outcome; a consumer told where each partition ends and when its run
+  fails; partitions pulled on demand in the consumer's own order, from worker processes too.
 - **Robust I/O:** every output directory is published with one atomic rename; errors carry their location and
   original cause.
-- **Logging:** the standard library, text or JSON, one summary line per task (INFO; an invalid target's line at
-  ERROR); the settings are in [`docs/practices.md`](docs/practices.md#logging).
+- **Logging:** the standard library, text, JSON or a format the project registers, one summary line per task (INFO;
+  an invalid target's line, and a graph's failed task, at ERROR); the settings are in
+  [`docs/practices.md`](docs/practices.md#logging).
 - **Testing:** pytest at every boundary: a hand-derived end-to-end oracle, exact cross-format equivalence, batch-size
   independence, failure injection for threads and writes, and a reader defined only in a test.
 - **Reproducibility:** a locked environment, seeded data with checksums, a manifest per output, data and reports
@@ -164,15 +182,17 @@ at most that many batches ahead.
 |---|---|
 | `pipeline.py` | The command line: loads and validates the configuration and runs it through `dare.run_workflow`, which builds the DAG, runs Luigi and logs one summary line per task (INFO; an invalid target's line at ERROR); exits 0 on success, 1 on a failed task, an invalid target or a located error, 2 on a usage error |
 | `configs/` | `workflow.yaml` (the data contract, the rules, batch sizes, logging) and one overlay per example format |
-| `src/dare/__init__.py` | The public API of DARE as a library ([`docs/library.md`](docs/library.md), [ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) |
+| `src/dare/__init__.py` | The public API of DARE as a library ([`docs/library.md`](docs/library.md), [ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)), the modules `cli` and `logconfig` among it, for a project's entry point |
 | `src/dare/schema.py`, `config.py` | Pydantic models of every section; the merge of base, overlays and `--set`, recording each value's source |
 | `src/dare/readers/` | The reader contract (`base.py`), the registry and one module per format |
+| `src/dare/inputs.py` | A task's named resources and their access modes, and `Resources`, which serves a project's consumer every resource but the stream |
 | `src/dare/contract.py` | The common representation (`Batch`) and its validation against the data contract |
 | `src/dare/streaming.py` | Re-batching and the producer thread |
-| `src/dare/rules.py` | The three rule families and their report |
+| `src/dare/rules/` | The rule registry, DARE's three registered families and their report |
 | `src/dare/storage.py`, `atomic.py` | The intermediate's part files; all-or-nothing output directories |
 | `src/dare/keys.py`, `provenance.py` | Content-addressed output keys; the manifest |
-| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi, a project's task (`produce`) included; the runner `run_workflow` and the Luigi tasks, the only module of the package importing Luigi |
+| `src/dare/stages.py`, `tasks.py` | The task logic, free of Luigi, a project's tasks (`produce`, `run_task`) included; the runner `run_workflow` and the Luigi tasks, the only module of the package importing Luigi |
+| `src/dare/graph.py` | A project's task graph, `run_graph`: upstream first, failures carried, one `GraphError`, without Luigi |
 | `dev/scripts/` | `generate.py` (the seeded example data), `describe.py` (inspect inputs or outputs), `benchmark.py` |
 
 ```
@@ -180,9 +200,9 @@ at most that many batches ahead.
 configs/                   workflow definition, one overlay per format, a demo overlay
 data/example/              the example dataset in seven formats, with SHA256SUMS
 dev/scripts/               data generator, inspector, benchmark
-dev/tests/                 one module per boundary
+dev/tests/                 one module per boundary, and the three sample projects
 docs/                      architecture, decision records (adr/), one page per task (tasks/), performance,
-                           practices, testing, adding a format
+                           practices, testing, the library, a glossary, adding a format or a rule family
 pipeline.py                entry point
 src/dare/                  the package; readers/ holds one module per format
 pyproject.toml, uv.lock    project metadata and the locked environment
@@ -194,14 +214,23 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 
 | Decision | Why | Trade-off |
 |---|---|---|
-| Common representation: a batch of 1-D NumPy columns ([ADR 0001](docs/adr/0001-common-representation.md)) | Every library can produce it, and every rule vectorizes on it directly. | NumPy has no native nulls: only float columns are nullable (NaN), and v1 holds numeric and bool columns only. |
+| Common representation: a batch of 1-D NumPy columns ([ADR 0001](docs/adr/0001-common-representation.md)) | Every library can produce it, and every rule vectorizes on it directly. | NumPy has no native nulls: only float columns are nullable (NaN). DARE's own tasks store fixed-width columns only, and variable-width strings flow through a project's tasks. |
 | Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first, unless its reader declares an integer widening. |
 | One reader contract, readers registered by name ([ADR 0003](docs/adr/0003-reader-contract-and-registry.md)) | A new format needs no change to the workflow, the contract or the rules; the core never branches on a format. | The configuration names its reader explicitly instead of guessing from a file suffix. |
 | Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a change of an input's path, size or modification time never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
 | Measured streaming ([ADR 0005](docs/adr/0005-measured-streaming.md)) | Fixed-size batches and part files of bounded size keep memory flat for inputs larger than RAM; the producer thread and memory maps are used only where measured to help. | A per-batch overhead; small text-parser blocks cost some speed on large text files. |
-| Three rule families, output independent of the batch size ([ADR 0007](docs/adr/0007-preprocessing-rules.md)) | Missing-value, range and ordering rules vectorize on boolean masks and give the same result for any batch size. | No rule needing global statistics (outliers); the ordering rule loops over the keys present in each batch. |
+| Registered rule families, output independent of the batch size ([ADR 0007](docs/adr/0007-preprocessing-rules.md)) | DARE's missing-value, range and ordering families and a project's own register by name, vectorize on boolean masks and give the same result for any batch size; a keyless ordering rule and a failing rule's location work per partition. | No rule needing global statistics (outliers); the keyed ordering rule loops over the keys present in each batch. |
 | Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi. | One more layer between the tasks and their logic; replacing Luigi changes `tasks.py`, which holds the runner. |
-| Partitions, and DARE as a library ([ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) | A source of many entities streams partition by partition, no batch spanning two, and any process re-reads a partition on demand; a project's own task gets the contract, the keys, the manifest and the atomic publication through one call. | A partition is re-read whole, and many short partitions mean many small row groups and part files; an earlier version of DARE refuses the manifests this one writes. |
+| Partitions, and DARE as a library ([ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) | A source of many entities streams partition by partition, no batch spanning two, and any process re-reads a partition on demand; a project's own task gets the contract, the keys, the manifest and the atomic publication through one call, over one dataset or over named resources read in five access modes. | A partition is re-read whole, and many short partitions mean many small row groups and part files; an earlier version of DARE refuses the manifests this one writes. |
+| Named resources and `run_task` ([ADR 0009](docs/adr/0009-resources-and-run-task.md)) | A task reads several sources under one key and one manifest: its stream, cleaned by registered rules, and the others by lookup, as a table or as attributes. | One streamed resource per task; a lookup keeps its files open until the run ends. |
+| Reader sessions ([ADR 0010](docs/adr/0010-reader-sessions.md)) | A task lists each source once and opens each file once; the text readers give each pass a view of their held file, where a shared rewind failed up to 4 of 600 measured runs. | A reader in a session serves one read at a time; a compressed text file opens one stream per pass. |
+| String and date-time columns on a project's path ([ADR 0011](docs/adr/0011-string-and-date-time-columns.md)) | Variable-width strings and int64 date-times reach a project's task with their dtypes checked. | No string reaches DARE's intermediate or a built-in reader. |
+| Registered rule families ([ADR 0012](docs/adr/0012-registered-rule-families.md)) | A project's family is one class and one registration, checked at load and applied beside DARE's, dropping rows or failing the run at the first. | A family keeps its own state correct across batches and partitions. |
+| What a consumer is told, and pulled partitions ([ADR 0013](docs/adr/0013-consumer-protocol.md)) | A consumer writes per partition, empty ones included, cleans up on a failure, or pulls the partitions in its own order and hands them to workers. | `abort` only for a failure before `finish` returns; a pulled task records `rows_in` 0; three method names are reserved. |
+| A project's task graph ([ADR 0014](docs/adr/0014-project-task-graph.md)) | Every task not downstream of a failure runs, and no caller that regains control misses a failure. | The tasks run one at a time, in one process; a moved outputs root rebuilds every task that reads a target. |
+| A project task's keys ([ADR 0015](docs/adr/0015-project-task-keys.md)) | A task over several upstream targets follows each one's key; a target is named before its task runs, and renewed on demand. | A rebuild that fails leaves no target; a rebuilt target's readers keep their keys. |
+| The manifest's `built`, provenance and `output` ([ADR 0016](docs/adr/0016-manifest-provenance.md)) | A caller sees whether a call built its target; a target records the project's commit and package versions; the manifest names where the target is now. | The project's git state is read after the stream, and an outputs root inside its repository must be ignored by it. |
+| A project's entry point and log formats ([ADR 0017](docs/adr/0017-entry-points-and-log-formats.md)) | A project's command line loads its root, logs and fails as `pipeline.py` does, in a format it may register. | One format registry per process. |
 
 Every practice with its benefit, its cost and its file: [`docs/practices.md`](docs/practices.md).
 
@@ -242,8 +271,11 @@ seven example files, their readers and why these formats were chosen: [`docs/for
 
 **Limitations**
 
-- **Column types:** numeric and bool columns only; only float columns are nullable (NaN).
-- **Rules:** per batch and per key; no rule that needs a global statistic, such as outlier removal.
+- **Column types:** DARE's own tasks store fixed-width columns only (ints, floats and bool); a project's task also reads
+  variable-width strings, which no built-in reader yields, and date-times travel as int64 columns; only float columns
+  are nullable (NaN).
+- **Rules:** a rule's verdict on a row depends on that row and the rows before it, per key or per partition; no rule
+  that needs a global statistic, such as outlier removal.
 - **Output keys:** they hash the configuration and the input fingerprint, never the code; after a code change that
   alters outputs, run `pipeline.py --force`. Old outputs accumulate until removed.
 - **A single large Parquet input file:** its footer grows by about 5 KiB per row group while the file is read (measured
@@ -251,7 +283,14 @@ seven example files, their readers and why these formats were chosen: [`docs/for
   a directory of part files, which the reader streams one file at a time, in natural name order (`part-2` before
   `part-10`).
 - **Memory maps:** an option for Arrow IPC and NPY, off by default, since mapped pages grow peak memory with the file.
-- **Partitions:** a partition is re-read whole, never a row range, and each re-read lists the source again.
+- **Partitions:** a partition is re-read whole, never a row range; outside a session each re-read lists the source
+  again, while a task run through `run_task` lists each source once.
+- **Pulled tasks:** a pulled task records `rows_in` 0, since nothing is streamed to it; a pulled file is reopened
+  when pulled again after another, and `Resources` serves the consumer's thread only.
+- **Parallelism:** a task processes its partitions one after another, in one process; a pulled task's consumer hands
+  partitions to workers of its own, and a graph runs its tasks one at a time.
+- **Failure notice:** `abort` covers a failure before `finish` returns; a failure after it, of the manifest or the
+  publication, calls none.
 - **Platforms:** CI runs on Windows and Linux; the performance figures are from Windows only.
 
 ## License

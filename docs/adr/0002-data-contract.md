@@ -1,6 +1,6 @@
 # ADR 0002: the data contract is declared in configuration and checked at the boundary
 
-Status: accepted, amended by ADR 0008
+Status: accepted, amended by ADR 0008, ADR 0010 and ADR 0011
 
 ## Context
 

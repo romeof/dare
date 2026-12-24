@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from dare.errors import ReaderError
 from dare.readers.base import SingleFileReader, require_columns
 from dare.readers.registry import register_reader
-from dare.schema import Frozen
+from dare.schema import FIXED_WIDTH_DTYPES, Frozen
 
 
 class RootOptions(Frozen):
@@ -30,13 +30,15 @@ class RootReader(SingleFileReader):
         uproot.KeyInFileError,
         uproot.deserialization.DeserializationError,
     )
+    DTYPES = FIXED_WIDTH_DTYPES
     options: RootOptions
 
     def _iter_raw(self) -> Generator[dict[str, NDArray[Any]], None, None]:
         # uproot's default local source and its array cache would keep file pages and decoded arrays resident, so
         # peak memory would grow with the input: read through the plain file source, without a cache.
+        path = self._file()
         source = uproot.source.file.MultithreadedFileSource
-        with uproot.open(self._file(), handler=source, array_cache=None) as file:
+        with self.hold(path, lambda: uproot.open(path, handler=source, array_cache=None)) as file:
             tree = file[self.options.tree]
             if not isinstance(tree, uproot.TTree):
                 raise ReaderError(self.location, f"{self.options.tree!r} is not a tree")

@@ -6,9 +6,6 @@ resolution-markers = [
     "sys_platform != 'win32'",
 ]
 
-[manifest]
-constraints = [{ name = "python-daemon", marker = "sys_platform != 'win32'", specifier = ">=3" }]
-
 [[package]]
 name = "annotated-types"
 version = "0.8.0"
@@ -212,6 +209,8 @@ dependencies = [
     { name = "numpy" },
     { name = "pyarrow" },
     { name = "pydantic" },
+    { name = "python-daemon", version = "2.1.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
+    { name = "python-daemon", version = "3.1.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
     { name = "pyyaml" },
     { name = "uproot" },
 ]
@@ -232,6 +231,8 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.4" },
     { name = "pyarrow", specifier = ">=26" },
     { name = "pydantic", specifier = ">=2.13,<3" },
+    { name = "python-daemon", marker = "sys_platform != 'win32'", specifier = ">=3" },
+    { name = "python-daemon", marker = "sys_platform == 'win32'", specifier = "<2.2.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "uproot", specifier = ">=5.7.8" },
 ]
