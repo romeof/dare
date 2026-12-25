@@ -98,10 +98,10 @@ report and a manifest.
 
   A skipped task's line shows the reused output's recorded time and current path.
 
-- **Tests:** `uv run pytest -q` runs 769 tests (counted on Linux x86-64 under Python 3.13 for this version). The
-  time, about 40 s, and the 100 % line coverage of the package on Windows (the Win32 process check runs only there) were
-  measured on the machine of [Performance](#performance) before this version's tests were added; what each test module
-  proves is in [`docs/testing.md`](docs/testing.md).
+- **Tests:** `uv run pytest -q` runs 771 tests (counted for this version) in about 90 s on Linux x86-64 under
+  Python 3.13. The earlier time, about 40 s, and the 100 % line coverage of the package on Windows (the Win32 process
+  check runs only there) were measured on the machine of [Performance](#performance) before this version's tests were
+  added; what each test module proves is in [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
   registration and its test.
 - **A new rule family:** [`docs/adding-a-rule-family.md`](docs/adding-a-rule-family.md) walks through the sample's

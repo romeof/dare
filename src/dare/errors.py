@@ -102,12 +102,18 @@ class ProvenanceError(DareError):
 
 
 class GraphError(DareError):
-    """A task of a project's graph failed: raised after the last task that could run, its message one line naming
-    each failed task with its error, then the blocked tasks, and `outcomes` every task's `Outcome` by name."""
+    """A task of a project's graph failed: raised after the last task that could run, `message` one line naming each
+    failed task with its error, then the blocked tasks, and `outcomes` every task's `Outcome` by name. Both are its
+    `args`, from which unpickling rebuilds it, so the error pickles when its outcomes do. `outcomes` is its own
+    dict, a copy of the mapping given, whatever that mapping's type."""
 
     def __init__(self, message: str, outcomes: Mapping[str, "Outcome"]) -> None:
-        super().__init__(message)
+        self.message = message
         self.outcomes = dict(outcomes)
+        super().__init__(message, self.outcomes)
+
+    def __str__(self) -> str:
+        return self.message
 
 
 def describe_error(exc: BaseException) -> str:

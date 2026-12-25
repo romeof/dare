@@ -53,8 +53,8 @@ serialisable values, while a project's task closes over its consumer, an object;
   text after each failure's own ERROR record ([ADR 0017](0017-entry-points-and-log-formats.md)).
 - A failed task's exception, kept in its outcome with its traceback, keeps the locals of its frames alive until the
   caller drops the outcomes.
-- `GraphError` lives in `src/dare/errors.py` beside every DARE error. Unpickling cannot rebuild one, since its
-  constructor needs the outcomes, whose exceptions need not pickle; nothing sends one across processes.
+- `GraphError` lives in `src/dare/errors.py` beside every DARE error. Its arguments hold its message and outcomes, so
+  an error whose outcomes pickle survives a process boundary.
 - Trade-offs: the tasks run one at a time, in one process, without retries; a moved outputs root rebuilds every task
   that reads a target.
 

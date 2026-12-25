@@ -1,7 +1,7 @@
 # Testing
 
 `uv run pytest -q` ran the suite in about 40 s on the machine of the README's [Performance](../README.md#performance)
-section, measured before this version's tests were added, and runs it with them, 769 tests, in about 90 s on
+section, measured before this version's tests were added, and runs it with them, 771 tests, in about 90 s on
 Linux x86-64 under Python 3.13; coverage is printed, not enforced. The tests sit at the boundaries, each module
 answering one question:
 
@@ -27,8 +27,8 @@ answering one question:
 | `dev/tests/test_keys.py` | Does `task_key` still give the keys pinned from the version before this one, so a project's targets keep their keys? |
 | `dev/tests/test_partitions.py` | Are a bad listing, an override of a final, a partition hook on a flat reader and a widening of no int column refused; are the labels streamed in natural order and re-read whole, identically, in a spawned process too; does re-batching cut at every label change; do Reading and Preprocessing keep every partition and its index, empty ones included; does DARE's target reader refuse every inconsistent index; does the upstream key link a second task; is a manifest written before partitions read as one flat partition? |
 | `dev/tests/test_protocol.py` | Does the third sample run end to end through the public API: its tasks upstream first, all reused on a second run and said so, a changed section renewing its task and the task reading it only, a failure carried into one `GraphError` with nothing published downstream and no staging directory left; do pulled partitions equal their source in any order and in a spawned process; is each consumer told one end per listed partition and one `abort` per failure while its staging directory exists; do `task_target`, `rebuild`, the project's provenance and `output` behave as documented? |
-| `dev/tests/test_graph.py` | Does `run_graph` run upstream first, carry a failure past the tasks that do not read it, block its readers, raise one `GraphError` holding every outcome, let an interrupt or a logging error propagate at once with each carried failure as a note, and log one line per task in run order? |
-| `dev/tests/test_entry.py` | Does a project's entry point built from `cli` exit 1 with one located line on a configuration error, select a registered log format, refuse an unknown one at load and in `setup` with logging left as it was, and keep or refuse a root's logging sections as documented? |
+| `dev/tests/test_graph.py` | Does `run_graph` run upstream first, carry a failure past the tasks that do not read it, block its readers, raise one `GraphError` holding every outcome and surviving a pickle round trip, let an interrupt or a logging error propagate at once with each carried failure as a note, and log one line per task in run order? |
+| `dev/tests/test_entry.py` | Does a project's entry point built from `cli` exit 1 with one located line on a configuration error, select a registered log format, refuse an unknown one at load and in `setup` with logging left as it was, and keep or refuse a root's logging sections as documented; does each test give every root handler back its level and formatter, so the module leaves logging as it found it? |
 | `dev/tests/test_upstreams.py` | Are the keys of a task over several upstream targets pinned, is a bad mapping refused before any source is resolved, a file outside its own named target refused, and does a mixed link check its fingerprinted files only? |
 | `dev/tests/test_guides.py` | Does `docs/library.md` hold the `orchards.py` text, and is every code block of `docs/adding-a-rule-family.md` code of `basins.py`? |
 | `dev/tests/test_boundaries.py` | Does no workflow module name a format or a format library, does no module of the package but the task module import Luigi, and does importing the reader package load no format library? |

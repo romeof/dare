@@ -255,14 +255,14 @@ def days(*values: int) -> dict[str, list[int]]:
     return {"day": list(values), "gauge": [0] * len(values), "level": [0] * len(values)}
 
 
-R12 = {"p1": days(3, 5, 5, 4), "p2": days(1, 2)}
+TWO_PARTITIONS = {"p1": days(3, 5, 5, 4), "p2": days(1, 2)}
 KEYLESS = {"family": "ordering", "time": "day"}
 DUPLICATE, OUT_OF_ORDER = "ordering.day.duplicate", "ordering.day.out_of_order"
 
 
 @pytest.mark.parametrize("batch_rows", [3, 1000])
 def test_keyless_ordering_restarts_at_each_partition(tmp_path: Path, batch_rows: int) -> None:
-    kept, report = run_rules(tmp_path, R12, [KEYLESS], batch_rows)
+    kept, report = run_rules(tmp_path, TWO_PARTITIONS, [KEYLESS], batch_rows)
     assert kept.rows("p1") == [3, 5] and kept.rows("p2") == [1, 2]
     assert report["drops"] == report["partitions"]["p1"]["drops"] == {DUPLICATE: 1, OUT_OF_ORDER: 1}
     assert report["partitions"]["p2"]["drops"] == {DUPLICATE: 0, OUT_OF_ORDER: 0}
@@ -270,7 +270,7 @@ def test_keyless_ordering_restarts_at_each_partition(tmp_path: Path, batch_rows:
 
 def test_a_failing_rule_refuses_its_first_violating_row(tmp_path: Path) -> None:
     failing = {**KEYLESS, "on_violation": "fail"}
-    refused = refusal(tmp_path / "duplicate", R12, [failing], 3)
+    refused = refusal(tmp_path / "duplicate", TWO_PARTITIONS, [failing], 3)
     assert refused == f"partition=p1 batch=0 rows=0-2: rule {DUPLICATE} refuses row 2"
     earlier = {"p1": days(3, 2, 3)}  # out of order before a duplicate
     refused = refusal(tmp_path / "earlier", earlier, [failing], 3)
@@ -313,20 +313,20 @@ def test_nat_reaches_the_rules_as_the_earliest_time(tmp_path: Path, batch_rows: 
 
 
 def test_the_report_counts_each_listed_partition(tmp_path: Path) -> None:
-    _, report = run_rules(tmp_path / "three", {**R12, "p3": days()}, [KEYLESS], 3)
+    _, report = run_rules(tmp_path / "three", {**TWO_PARTITIONS, "p3": days()}, [KEYLESS], 3)
     assert list(report["partitions"]) == ["p1", "p2", "p3"]
     zero = {DUPLICATE: 0, OUT_OF_ORDER: 0}
     assert report["partitions"]["p3"] == {"rows_in": 0, "rows_out": 0, "drops": zero, "fills": {}}
     for rule, dropped in report["drops"].items():
         assert sum(entry["drops"][rule] for entry in report["partitions"].values()) == dropped
     for name, label in (("flat", FLAT_PARTITION), ("named", "p1")):  # one partition: the five keys only
-        _, single = run_rules(tmp_path / name, {label: R12["p1"]}, [KEYLESS], 3)
+        _, single = run_rules(tmp_path / name, {label: TWO_PARTITIONS["p1"]}, [KEYLESS], 3)
         assert set(single) == FIVE_KEYS
 
 
 def test_a_family_registered_outside_the_package_cleans_the_stream(tmp_path: Path, register: Register) -> None:
     register(Constant)
-    kept, report = run_rules(tmp_path, R12, [{"family": "constant", "column": "level"}, KEYLESS], 1000)
+    kept, report = run_rules(tmp_path, TWO_PARTITIONS, [{"family": "constant", "column": "level"}, KEYLESS], 1000)
     assert kept.batches == []  # every level is 0
     assert report["drops"] == {"constant.any": 6, DUPLICATE: 0, OUT_OF_ORDER: 0}
 

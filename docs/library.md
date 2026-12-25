@@ -353,8 +353,9 @@ do. A duplicate name, a read that names no task of the graph, or a cycle is a `V
 - **The error.** After the last task that can run, a run with a failure raises one `GraphError`: its `outcomes` give
   every task's status, its `__cause__` is the first failure in run order, and its message, one line, joins the failed
   tasks' lines (each the task's name, then its error) by `"; "`, then names the blocked tasks after `"; blocked: "`,
-  both in run order. A failure is carried once its ERROR record is logged, also where a level or a filter drops the
-  record, so no caller that regains control misses a failure.
+  both in run order; `message` holds that line too. The error pickles when its outcomes do: unpickling rebuilds it
+  from the message and a dict of the outcomes. A failure is carried once its ERROR record is logged, also where a
+  level or a filter drops the record, so no caller that regains control misses a failure.
 - **What propagates at once.** A `KeyboardInterrupt` or `SystemExit` from a task, an error raised while a failure is
   caught (its exception's `__str__`, the logger's filters or handlers) or while a task's summary line is logged (the
   logger's filters or handlers), and an error of the runner's own propagate at once, unwrapped, with each failure

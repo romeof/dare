@@ -73,7 +73,9 @@ def check_bundle(inputs: Bundle, path: str) -> str:
         raise ConfigError(f"{path}.{streams[1]}.access", f"a task streams one resource: {streams[0]!r} already does")
     drivers = [name for name in names if inputs[name].access in DRIVERS]
     if not drivers:
-        raise ConfigError(path, f"a task streams one resource: none has access {AccessMode.STREAM}")
+        raise ConfigError(
+            path, f"a task is driven by one resource: none has access {AccessMode.STREAM} or {AccessMode.RANDOM}"
+        )
     if len(drivers) > 1:
         raise ConfigError(
             f"{path}.{drivers[1]}.access", f"a task is driven by one resource: {drivers[0]!r} already does"

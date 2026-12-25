@@ -1,7 +1,8 @@
 """A project's entry point on dare's exported helpers (`orchards.py`): `cli.start` over the project's own root, a
 configuration error one located line and exit code 1 through `cli.exit_on_error`, the root's logging section found by
 type, and log formats registered by name, an unknown name refused at load and by `logconfig.setup`, which then leaves
-logging as it was."""
+logging as it was. Each test gives every root handler back its level and formatter, so the module leaves logging as it
+found it."""
 
 import argparse
 import functools
@@ -39,6 +40,28 @@ class Doubled(Frozen):
     second: LoggingSection
 
 
+@pytest.fixture(autouse=True, scope="module")
+def logging_unchanged() -> Iterator[None]:
+    """Fail the module's last teardown unless logging is as its first test found it. A module fixture is set up before,
+    and torn down after, every function fixture of the module, so it sees what `restore_logging` and `restore_handlers`
+    leave; pytest attaches the same capture handlers in every phase, so the handler lists compare equal."""
+    before = logging_state()
+    yield
+    assert logging_state() == before
+
+
+@pytest.fixture(autouse=True)
+def restore_handlers() -> Iterator[None]:
+    """Give each root handler back its level and formatter: `cli.start` and `logconfig.setup` re-set the formatter of
+    the DARE handler they find on the root, and `restore_logging` restores only the handler list, the root's level and
+    Luigi's levels."""
+    handlers, settings, _, _ = logging_state()
+    yield
+    for handler, (level, formatter) in zip(handlers, settings, strict=True):
+        handler.setLevel(level)
+        handler.setFormatter(formatter)
+
+
 @pytest.fixture
 def register_format() -> Iterator[Register]:
     """`register_format(name, factory)`: register a test-only log format; every format registered this way is removed
@@ -71,12 +94,12 @@ def is_dares(handler: logging.Handler) -> bool:
     return type(handler).__name__ == "_StderrHandler"
 
 
-def logging_state() -> tuple[list[logging.Handler], list[logging.Formatter | None], int, list[int]]:
-    """The root's handlers, the DARE handler's formatter, the root's level and Luigi's levels."""
+def logging_state() -> tuple[list[logging.Handler], list[tuple[int, logging.Formatter | None]], int, list[int]]:
+    """The root's handlers, each one's level and formatter, the root's level and Luigi's levels."""
     handlers = list(logging.getLogger().handlers)
-    formatters = [handler.formatter for handler in handlers if is_dares(handler)]
+    settings = [(handler.level, handler.formatter) for handler in handlers]
     luigi = [logging.getLogger(name).level for name in ("luigi", "luigi-interface")]
-    return handlers, formatters, logging.getLogger().level, luigi
+    return handlers, settings, logging.getLogger().level, luigi
 
 
 def unknown(path: str) -> str:

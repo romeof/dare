@@ -1535,7 +1535,7 @@ EMPTY_NAME = ("inputs.", "a resource name cannot be empty")
         (
             lambda inputs: {name: item for name, item in inputs.items() if name != READINGS},
             "inputs",
-            "a task streams one resource: none has access stream",
+            "a task is driven by one resource: none has access stream or random",
         ),
         (
             lambda inputs: {**inputs, "zeta": inputs[READINGS]},
@@ -1588,7 +1588,7 @@ def test_a_bundle_load_config_refuses(tmp_path: Path, sources: Sources) -> None:
     none = write_yaml(tmp_path / "none.yaml", {"inputs": {READINGS: {"access": "lookup", "rules": []}}})
     with pytest.raises(ConfigError) as caught:
         load_config(BasinsWorkflow, config, [none], [])
-    assert str(caught.value) == f"{none}: inputs: a task streams one resource: none has access stream"
+    assert str(caught.value) == f"{none}: inputs: a task is driven by one resource: none has access stream or random"
 
 
 class SharedRoot(Frozen):

@@ -1,13 +1,14 @@
 """The task-graph runner over stub tasks: upstream first, each task given the targets it reads; a failure carried past
-the tasks not reading it, its readers blocked, one `GraphError` after the last task that could run; the summary lines
-and their logger; the refusals before any call; and an interrupt or an error raised while a failure is caught, which
-propagates with the failures carried so far as notes."""
+the tasks not reading it, its readers blocked, one `GraphError` after the last task that could run; that error's
+pickle round trip; the summary lines and their logger; the refusals before any call; and an interrupt or an error
+raised while a failure is caught, which propagates with the failures carried so far as notes."""
 
 import dataclasses
 import logging
+import pickle
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -356,6 +357,46 @@ def test_a_call_returning_no_manifest_fails_its_task(caplog: pytest.LogCaptureFi
         TypeError,
     ]
     assert calls.log == ["none", "flag", "pathless", "other"]
+
+
+def test_the_error_survives_a_pickle_round_trip() -> None:
+    """A failed task, its error of a module-level class (pickle finds a class by name), a built, a reused and a blocked
+    one: the copy has the same message and, task by task in run order, the same status, manifest, and error class and
+    message, `None` where the task has none."""
+    calls = Calls()
+    tasks = [
+        calls.task("F", error=Broken("F broke")),
+        calls.task("S"),
+        calls.task("U", result=reused),
+        calls.task("R", "F"),
+    ]
+    with pytest.raises(GraphError) as caught:
+        run_graph(tasks, logging.getLogger(NAME))
+    error = caught.value
+    assert {outcome.status for outcome in error.outcomes.values()} == set(Status)
+    restored = pickle.loads(pickle.dumps(error))
+    assert isinstance(restored, GraphError)
+    assert str(restored) == str(error) == "F: Broken: F broke; blocked: R"
+    assert list(restored.outcomes) == list(error.outcomes)
+    for name, outcome in error.outcomes.items():
+        kept = restored.outcomes[name]
+        assert (kept.status, kept.manifest) == (outcome.status, outcome.manifest)
+        assert (type(kept.error), str(kept.error)) == (type(outcome.error), str(outcome.error))
+
+
+def test_the_error_copies_the_mapping_it_is_given() -> None:
+    """A read-only view, which pickle refuses, as the outcomes: the error holds a dict of its own, in its `args` too,
+    so it survives the round trip and a later change of the caller's mapping does not reach it."""
+    given = {"F": Outcome(Status.FAILED, None, Broken("F broke"))}
+    error = GraphError("F: Broken: F broke", MappingProxyType(given))
+    given["S"] = Outcome(Status.BLOCKED, None, None)
+    assert type(error.outcomes) is dict
+    assert error.args[1] is error.outcomes
+    assert list(error.outcomes) == ["F"]
+    restored = pickle.loads(pickle.dumps(error))
+    assert str(restored) == "F: Broken: F broke"
+    assert list(restored.outcomes) == ["F"]
+    assert restored.outcomes["F"].status is Status.FAILED
 
 
 @pytest.mark.parametrize(
