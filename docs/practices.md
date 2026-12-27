@@ -40,8 +40,8 @@ failures in [ADR 0014](adr/0014-project-task-graph.md).
 - **Content-addressed outputs.** Each task writes `data/output/<task>/<key>/`, where the key hashes the configuration that
   matters and the input fingerprint ([ADR 0004](adr/0004-content-addressed-targets.md)).
 - **Provenance.** `manifest.json` beside every output: configuration sections and hashes, inputs with sha256, the git
-  commit and dirty flag, Python and package versions, row counts and timings, the partitions and the declared
-  widenings ([`docs/partitions.md`](partitions.md)).
+  commit and dirty flag, Python and package versions, row counts and timings, the partitions, the declared widenings and
+  conversions ([`docs/partitions.md`](partitions.md)).
 - **Determinism.** In one locked environment, reruns produce byte-identical `data.parquet` parts and `report.json`
   (`dev/tests/test_stages.py`); `manifest.json` holds timestamps and is excluded.
 

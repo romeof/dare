@@ -15,7 +15,9 @@ value), nullable flag and unit, validated by Pydantic (`src/dare/schema.py`). `v
 dtype equality, and no NaN in a non-nullable float column. Each violation raises `ContractError` with a located message
 (`source=… batch=k rows=a-b column=c: …`). Text formats parse straight into the declared types; a binary file storing
 another type is an error, never a silent cast, unless its reader declares an integer widening to the contract's dtype,
-which the manifest records ([ADR 0008](0008-partitions-and-the-library-seam.md)). Preprocessing checks the stored
+which the manifest records ([ADR 0008](0008-partitions-and-the-library-seam.md)). Amended 2026-12-26: a reader may also
+declare a conversion, a cast of any column that can change a value, which the manifest records too; DARE sees the
+converted arrays only, so a cast its reader does not declare stays unrecorded. Preprocessing checks the stored
 schema of its input once, from metadata, before reading any row; an input target without its manifest or parts fails as
 a located error.
 
@@ -24,7 +26,7 @@ a located error.
 - One source of truth: the Arrow schema of the intermediate and every reader's projection derive from the same models.
 - Downstream code trusts a validated `Batch` and carries no defensive checks.
 - Trade-off: a dataset whose dtypes vary between files cannot be read without converting it first, unless its reader
-  declares an integer widening.
+  declares an integer widening. Amended 2026-12-26: or a conversion.
 
 ## Alternatives
 

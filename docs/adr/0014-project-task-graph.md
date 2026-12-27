@@ -1,6 +1,6 @@
 # ADR 0014: a project's task graph and its failure contract
 
-Status: accepted
+Status: accepted, amended by ADR 0015
 
 ## Context
 
@@ -22,7 +22,10 @@ serialisable values, while a project's task closes over its consumer, an object;
   target's current absolute path, built or reused, so the hand-off holds from any working directory and after an
   outputs root moves, and the runner needs no root. The path still enters the reading task's key, since its `source`
   names the upstream: after an outputs root moves, every task reading no target is reused, and every task reading one
-  is rebuilt under a new key, its old target left in place.
+  is rebuilt under a new key, its old target left in place. Amended 2026-12-26: a `source` relative to its upstream
+  target ([ADR 0015](0015-project-task-keys.md)) names no path, so a task that states every `source` it reads from a
+  target that way is reused after a move, provided every task it reads kept its key. One task that reads a target by
+  path gets a new key, and so does every task downstream of it.
 - **Failures carried, then raised.** A task whose `run` raises an `Exception`, or returns no manifest (`None`, an object
   lacking `built` or a field its summary line prints, an `output` no `Path` accepts), fails as that task, its exception
   kept in its `Outcome`. Every task reading it, directly or through another, is blocked and never called; the tasks that
@@ -56,7 +59,7 @@ serialisable values, while a project's task closes over its consumer, an object;
 - `GraphError` lives in `src/dare/errors.py` beside every DARE error. Its arguments hold its message and outcomes, so
   an error whose outcomes pickle survives a process boundary.
 - Trade-offs: the tasks run one at a time, in one process, without retries; a moved outputs root rebuilds every task
-  that reads a target.
+  that reads a target by path, and every task downstream of it (amended 2026-12-26).
 
 ## Alternatives
 

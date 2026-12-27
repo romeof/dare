@@ -1,19 +1,22 @@
-"""A project task over named resources through the public API only (`basins.py`): `run_task` with its four access modes,
-its keys, manifests and upstreams; all-or-nothing publication with every held handle closed once; one listing and one
-open per file, a file of several partitions and the built-in readers included; labels, located errors and the refusals a
-project meets."""
+"""A project task over named resources through the public API only (`basins.py`, and `stations.py` for its consumer):
+`run_task` with its five access modes, its keys, manifests, a declared conversion included, and upstreams;
+all-or-nothing publication with every held handle closed once; one listing and one open per file, a file of several
+partitions and the built-in readers included, the latter across threads; pulled partitions; a source that lists no
+partition; labels, located errors and the refusals a project meets."""
 
 import collections
+import copy
 import gzip
 import json
 import logging
 import pathlib
 import shutil
 import threading
-from collections.abc import Callable, Collection, Generator, Iterator, Mapping
-from functools import partial
+import warnings
+from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
+from functools import cached_property, partial
 from pathlib import Path, PurePath
-from typing import Any, NamedTuple
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, Self
 
 import basins
 import h5py
@@ -42,6 +45,9 @@ from basins import (
 )
 from helpers import FORMATS, REPO_ROOT, one_second_later
 from numpy.typing import NDArray
+from pydantic import ConfigDict, Field, RootModel, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic.alias_generators import to_camel
+from stations import StationsConsumer
 from test_readers import COLUMNS as MIXED_COLUMNS
 from test_readers import OPTIONS, mixed, write, write_parquet_parts
 from test_readers import reader as builtin_reader
@@ -58,6 +64,7 @@ from dare import (
     Dtype,
     Frozen,
     Location,
+    LoggingSection,
     Manifest,
     OutputsSection,
     Partition,
@@ -150,13 +157,15 @@ class CloseFailure(Exception):
 
 
 class Ledger:
-    """What the counted readers did in one test, and the faults the test sets up: every handle they opened, their
-    listings per source, a close failing per file, the rows per unit (0: one unit per partition), a unit failing to
-    read or breaking the contract (by file, label and index; the label None and index 0 for the attributes), a failure
-    of the conversion and of a reader's own cleanup, the attributes a files reader returns, and one pause."""
+    """What the counted readers did in one test, and the faults the test sets up: every handle they opened, with how
+    many others were open at that moment, their listings per source, a close failing per file, the rows per unit (0: one
+    unit per partition), a unit failing to read or breaking the contract (by file, label and index; the label None and
+    index 0 for the attributes), a failure of the conversion and of a reader's own cleanup, the attributes a files
+    reader returns, and one pause."""
 
     def __init__(self) -> None:
         self.handles: list[Handle] = []
+        self.opened_beside: list[int] = []
         self.listings: collections.Counter[str] = collections.Counter()
         self.close_errors: dict[Path, BaseException] = {}
         self.unit_rows = 0
@@ -194,9 +203,9 @@ class Ledger:
                 unit[first] = np.zeros(len(unit[first]), dtype=np.int8)
             yield unit
 
-    def open_now(self, paths: Collection[Path]) -> int:
-        """The handles of `paths` opened and not yet closed."""
-        return sum(handle.closes == 0 for handle in self.handles if handle.path in paths)
+    def open_now(self, paths: Collection[Path] | None = None) -> int:
+        """The handles of `paths`, of every file by default, opened and not yet closed."""
+        return sum(handle.closes == 0 for handle in self.handles if paths is None or handle.path in paths)
 
 
 LEDGER = Ledger()
@@ -217,6 +226,7 @@ class Handle:
         return sum(event == "close" for event, _ in self.events)
 
     def __enter__(self) -> Any:
+        LEDGER.opened_beside.append(LEDGER.open_now() - 1)  # itself not counted
         self.events.append(("open", threading.current_thread().name))
         self._archive = np.load(self.path)
         return self._archive
@@ -367,7 +377,7 @@ def run(
     *,
     task: str = TASK,
     sections: Mapping[str, Frozen] | None = None,
-    upstream: Path | None = None,
+    upstream: Path | Mapping[str, Path] | None = None,
 ) -> Manifest:
     """`run_task` over `root`'s resources with any consumer (the sample's runner takes its own)."""
     return run_task(
@@ -427,9 +437,10 @@ def errors(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
 
 
-def bounded[T](call: Callable[[], T]) -> T:
-    """`call()` in a daemon thread joined within `BOUND_S`: its result, or its exception raised here. A call still
-    running at the bound, such as a session's end that waits, fails the test instead of hanging the suite."""
+def bounded[T](call: Callable[[], T], name: str | None = None) -> T:
+    """`call()` in a daemon thread, called `name` when given, joined within `BOUND_S`: its result, or its exception
+    raised here. A call still running at the bound, such as a session's end that waits, fails the test instead of
+    hanging the suite."""
     results: list[T] = []
     raised: list[BaseException] = []
 
@@ -439,7 +450,7 @@ def bounded[T](call: Callable[[], T]) -> T:
         except BaseException as exc:  # handed to the calling test, which asserts on it
             raised.append(exc)
 
-    thread = threading.Thread(target=target, daemon=True)
+    thread = threading.Thread(target=target, name=name, daemon=True)
     thread.start()
     thread.join(BOUND_S)
     assert results or raised, "the call did not end within the bound"
@@ -626,6 +637,58 @@ def test_manifest_names_every_resource(tmp_path: Path, sources: Sources) -> None
     assert set(manifest.sections) == {"stream", READINGS, GAUGES, CATALOGUE, STATION, basins.SECTION}
     assert manifest.sections[READINGS]["rules"] == [dict(rule) for rule in RULES]
     assert manifest.sections[GAUGES]["access"] == "lookup"
+
+
+# Quoted by the guides; `test_guides.py` checks the quote.
+@register_reader
+class DoublesReader(BasinsReader):
+    """The sample's reader over an archive that stores each float32 column of the contract as float64."""
+
+    name = "basins-doubles"
+
+    def converted(self) -> frozenset[str]:
+        return frozenset(column.name for column in self.columns if column.dtype is Dtype.FLOAT32)
+
+    def _iter_partition(self, label: Partition) -> Generator[dict[str, NDArray[Any]], None, None]:
+        for arrays in super()._iter_partition(label):
+            yield arrays | {name: arrays[name].astype(np.float32) for name in self.converted()}
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "converted", "holders"),
+    [
+        (READINGS, READINGS_DATA, ["high", "low"], ["manifest", READINGS]),
+        (GAUGES, GAUGES_DATA, ["offset"], [GAUGES]),
+    ],
+    ids=["driving", "beside"],
+)
+def test_a_declared_conversion_is_recorded(
+    tmp_path: Path,
+    sources: Sources,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    data: dict[Partition, dict[str, NDArray[Any]]],
+    converted: list[str],
+    holders: list[str],
+) -> None:
+    """The resource's record lists the columns, the manifest too when that resource drives the task, and nothing else
+    has the field. No key reads the declaration: the same reader without it reuses the target, manifest included."""
+    singles = np.dtype(np.float32)
+    stored = {
+        label: {key: array.astype(np.float64) if array.dtype == singles else array for key, array in arrays.items()}
+        for label, arrays in data.items()
+    }
+    source = write_archive(tmp_path / "doubles.npz", stored)
+    out = tmp_path / "out"
+    root = replaced(workflow(bundle(sources), out), name, reader="basins-doubles", source=str(source))
+    built = run(root, Recorder())
+    written = json.loads((target_dir(out, TASK, built.key) / "manifest.json").read_text(encoding="utf-8"))
+    records = {"manifest": written, **written["resources"]}
+    recorded = {holder: record["converted"] for holder, record in records.items() if "converted" in record}
+    assert recorded == dict.fromkeys(holders, converted)
+    monkeypatch.setattr(DoublesReader, "converted", Reader.converted)
+    reused = run(root, Recorder())
+    assert reused == built and not reused.built
 
 
 def test_every_resource_and_file_enters_the_key(tmp_path: Path, sources: Sources) -> None:
@@ -1271,6 +1334,30 @@ def builtin(fmt: str, source: Path, options: Mapping[str, Any], batch_rows: int 
     return builtin_reader(fmt, source, batch_rows, **options)
 
 
+def builtin_resource(fmt: str, source: Path, options: Mapping[str, Any], access: AccessMode) -> Resource:
+    """`source`, a file or directory of the format `fmt` holding `mixed`, as a resource of `access`."""
+    return Resource(
+        reader=fmt,
+        source=str(source),
+        options={**OPTIONS.get(fmt, {}), **options},
+        columns=MIXED_COLUMNS,
+        access=access,
+    )
+
+
+def recorded_units(monkeypatch: pytest.MonkeyPatch, reader: Reader) -> list[str]:
+    """The thread that converts each unit `reader`'s class reads from now on, in order."""
+    units: list[str] = []
+    convert = type(reader)._to_arrays
+
+    def recorded(self: Reader, item: Any, location: Location) -> Mapping[str, NDArray[Any]]:
+        units.append(threading.current_thread().name)
+        return convert(self, item, location)
+
+    monkeypatch.setattr(type(reader), "_to_arrays", recorded)
+    return units
+
+
 @pytest.mark.parametrize(("fmt", "options"), BUILTIN_CASES)
 def test_builtin_one_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, options: dict[str, Any]) -> None:
     source = write(fmt, tmp_path, mixed())
@@ -1297,21 +1384,7 @@ def test_builtins_through_run_task(
     source = write(fmt, tmp_path, mixed())
     reader = builtin(fmt, source, options)
     files = {str(path) for path in reader.resolve()}
-    units: list[str] = []
-    convert = type(reader)._to_arrays
-
-    def recorded(self: Reader, item: Any, location: Location) -> Mapping[str, NDArray[Any]]:
-        units.append(threading.current_thread().name)
-        return convert(self, item, location)
-
-    monkeypatch.setattr(type(reader), "_to_arrays", recorded)
-    section = Resource(
-        reader=fmt,
-        source=str(source),
-        options={**OPTIONS.get(fmt, {}), **options},
-        columns=MIXED_COLUMNS,
-        access=AccessMode.STREAM,
-    )
+    units = recorded_units(monkeypatch, reader)
     received: dict[int, list[Batch]] = {}
     for prefetch in (0, 2):
         spy = spied(monkeypatch, fmt)
@@ -1320,7 +1393,7 @@ def test_builtins_through_run_task(
         run_task(
             task="builtin",
             root=tmp_path / f"out{prefetch}",
-            inputs={"data": section},
+            inputs={"data": builtin_resource(fmt, source, options, AccessMode.STREAM)},
             stream=StreamSection(batch_rows=16, prefetch_batches=prefetch),
             sections={},
             consumer=collector,
@@ -1331,6 +1404,98 @@ def test_builtins_through_run_task(
             assert not any(collector.producers)
             assert spy.threads(files) == {calling} and set(units) == {calling}
         received[prefetch] = collector.batches
+    assert_same_batches(received[2], received[0])
+
+
+@pytest.mark.parametrize(("fmt", "options"), BUILTIN_CASES)
+def test_a_builtin_file_opened_read_and_closed_by_three_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, options: dict[str, Any]
+) -> None:
+    """The threads a prefetched stream's handle may meet (docs/adr/0010-reader-sessions.md): one opens every file and
+    reads it once, a second reads it again through the handles the first opened, a third ends the session, and the
+    data are a one-thread read's."""
+    reader = builtin(fmt, write(fmt, tmp_path, mixed()), options)
+    alone = list(reader.batches())
+    files = {str(path) for path in reader.resolve()}
+    spy = spied(monkeypatch, fmt)
+    units = recorded_units(monkeypatch, reader)
+    session = reader.session(retain=True)
+    session.__enter__()
+    ending = threading.Event()
+
+    def end() -> None:
+        ending.set()
+        session.__exit__(None, None, None)
+
+    try:
+        first = bounded(lambda: list(reader.batches()), "opener")
+        second = bounded(lambda: list(reader.read_partition(FLAT_PARTITION)), "reader")
+        bounded(end, "closer")
+    finally:
+        if not ending.is_set():  # a step before failed: its files close here, not at some later garbage collection
+            session.__exit__(None, None, None)
+    events = [(event, thread) for event, name, thread in spy.events if name in files]
+    assert events == [("open", "opener")] * len(files) + [("close", "closer")] * len(files)
+    assert set(units) == {"opener", "reader"}
+    assert_same_batches(first, alone)
+    assert_same_batches(second, alone)
+
+
+class Beside(Watcher):
+    """A `ResourceConsumer` that looks up `same`, a second resource over the streamed source, whole: at its first batch,
+    when it records how many of the source's `files` are open, and again in `finish`."""
+
+    def __init__(self, spy: Spy, files: Collection[str]) -> None:
+        super().__init__()
+        self._spy = spy
+        self._files = files
+        self.open_at_first = 0
+        self.looked_up: list[Batch] = []
+
+    def begin(self, directory: Path, resources: Resources) -> None:
+        self._resources = resources
+
+    def consume(self, directory: Path, batch: Batch) -> None:
+        super().consume(directory, batch)
+        if len(self.batches) == 1:
+            self.looked_up.append(self._resources.lookup("same", FLAT_PARTITION))
+            self.open_at_first = self._spy.open_now(self._files)
+
+    def finish(self, directory: Path) -> int:
+        self.looked_up.append(self._resources.lookup("same", FLAT_PARTITION))
+        return super().finish(directory)
+
+
+@pytest.mark.parametrize(("fmt", "options"), BUILTIN_CASES)
+def test_a_prefetching_stream_beside_a_lookup_of_the_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, options: dict[str, Any]
+) -> None:
+    """The producer's thread streams a source the consumer's thread looks up (docs/adr/0010-reader-sessions.md): each
+    resource's reader holds a handle of its own on every file, both open at once, and the data are those of a run
+    without a producer. The two reads need not overlap in time."""
+    source = write(fmt, tmp_path, mixed())
+    files = {str(path) for path in builtin(fmt, source, options).resolve()}
+    inputs = {
+        "data": builtin_resource(fmt, source, options, AccessMode.STREAM),
+        "same": builtin_resource(fmt, source, options, AccessMode.LOOKUP),
+    }
+    received: dict[int, list[Batch]] = {}
+    for prefetch in (0, 2):
+        spy = spied(monkeypatch, fmt)
+        beside = Beside(spy, files)
+        run_task(
+            task="builtin",
+            root=tmp_path / f"out{prefetch}",
+            inputs=inputs,
+            stream=StreamSection(batch_rows=3, prefetch_batches=prefetch),  # 17 batches: a producer outlives the first
+            sections={},
+            consumer=beside,
+        )
+        assert beside.producers[0] == (prefetch > 0)
+        assert beside.open_at_first == 2 * len(files)
+        assert spy.open_now(files) == 0
+        assert_same_batches(beside.looked_up, [joined(beside.batches, FLAT_PARTITION)] * 2)
+        received[prefetch] = beside.batches
     assert_same_batches(received[2], received[0])
 
 
@@ -1451,6 +1616,261 @@ def test_a_parsers_late_read_leaves_the_next_pass_whole(
         assert_same_batches(list(reader.read_partition(FLAT_PARTITION)), expected)
 
 
+# --- pulled partitions ---
+
+
+PULLED = "pulled"  # the one resource of a pulled task
+PULLED_DATA = {"p1": gauge_rows(3), "p2": gauge_rows(2, start=10), "p3": gauge_rows(4, start=20)}
+
+
+@pytest.fixture
+def pulled(tmp_path: Path) -> Resource:
+    """A `random` resource over `PULLED_DATA`, one file per partition."""
+    source = write_files(tmp_path / PULLED, PULLED_DATA)
+    return resource("basins-files", source, GAUGES_COLUMNS, AccessMode.RANDOM)
+
+
+class Puller(Collector):
+    """A `ResourceConsumer` pulling the partitions `labels`, in that order, in `finish`: it keeps each batch, and how
+    many of the ledger's handles are open after each pull."""
+
+    def __init__(self, labels: Sequence[Partition]) -> None:
+        super().__init__()
+        self.labels = labels
+        self.open_after: list[int] = []
+
+    def begin(self, directory: Path, resources: Resources) -> None:
+        self._resources = resources
+
+    def finish(self, directory: Path) -> int:
+        for label in self.labels:
+            self.batches.append(self._resources.lookup(PULLED, label))
+            self.open_after.append(LEDGER.open_now())
+        return super().finish(directory)
+
+
+def assert_pulled(puller: Puller) -> None:
+    """Every pull gave its partition whole."""
+    for label, batch in zip(puller.labels, puller.batches, strict=True):
+        assert_batch(batch, PULLED_DATA[label], label)
+
+
+def test_a_pulled_resource_keeps_one_partitions_files_open_at_a_time(
+    tmp_path: Path, pulled: Resource, ledger: Ledger
+) -> None:
+    """docs/library.md, "Pulled partitions": a pulled resource "keeps one partition's files open at a time however many
+    the consumer pulls"."""
+    puller = Puller(["p1", "p2", "p3"])
+    run(workflow({PULLED: pulled}, tmp_path / "out"), puller)
+    assert_pulled(puller)
+    assert ledger.opened_beside == [0, 0, 0]  # a file closes before the next one opens
+    assert max(puller.open_after) <= 1
+    assert closed_once(ledger)
+
+
+def test_a_file_pulled_again_after_another_is_reopened(tmp_path: Path, pulled: Resource, ledger: Ledger) -> None:
+    """docs/library.md, "Pulled partitions": a consumer may pull "a partition pulled twice included", "at the cost of
+    reopening a file pulled again after another"; two pulls in a row share one open."""
+    puller = Puller(["p1", "p1", "p2", "p1"])
+    run(workflow({PULLED: pulled}, tmp_path / "out"), puller)
+    assert_pulled(puller)
+    assert [handle.path.stem for handle in ledger.handles] == ["p1", "p2", "p1"]
+    assert closed_once(ledger)
+
+
+class Delegator(Puller):
+    """A `Puller` that then has a thread `worker` read the partition p2 through a reader built there from `section`,
+    while the consumer's own handle on that file is still held."""
+
+    def __init__(self, section: Resource) -> None:
+        super().__init__(["p2"])
+        self.section = section
+        self.worked: list[Batch] = []
+
+    def finish(self, directory: Path) -> int:
+        rows = super().finish(directory)
+        self.worked = bounded(lambda: list(build_reader(self.section, BATCH_ROWS).read_partition("p2")), "worker")
+        return rows
+
+
+def test_a_worker_thread_reads_through_its_own_reader(tmp_path: Path, pulled: Resource, ledger: Ledger) -> None:
+    """docs/library.md, "Pulled partitions": "`Resources` serves the consumer's thread only", and a worker, "in another
+    thread or process, builds its own reader from the resource's section with `build_reader` and reads
+    `read_partition(label)`"."""
+    delegator = Delegator(pulled)
+    run(workflow({PULLED: pulled}, tmp_path / "out"), delegator)
+    assert_pulled(delegator)
+    assert_batch(joined(delegator.worked, "p2"), PULLED_DATA["p2"], "p2")
+    calling = threading.current_thread().name
+    assert [handle.path.stem for handle in ledger.handles] == ["p2", "p2"]
+    assert [handle.events for handle in ledger.handles] == [
+        [("open", calling), ("close", calling)],
+        [("open", "worker"), ("close", "worker")],
+    ]
+    assert ledger.opened_beside == [0, 1]  # beside the consumer's handle, not through it
+
+
+def test_a_pulled_driver_under_each_upstream_form(tmp_path: Path, pulled: Resource) -> None:
+    """docs/library.md, "Pulled partitions": "The key, the publication and the `upstream` forms are those of a streamed
+    task", with the listing and `rows_in` 0 in the manifest; the three forms are those listed under "`run_task`"."""
+    streamed = pulled.model_copy(update={"access": AccessMode.STREAM})
+    first = run(workflow({PULLED: streamed}, tmp_path / "first"), StationsConsumer(), task="copies")
+    target = target_dir(tmp_path / "first", "copies", first.key)  # one archive per partition, named by its label
+    copied = pulled.model_copy(update={"source": str(target)})
+    forms: dict[str, tuple[Path | dict[str, Path] | None, str | None, dict[str, str]]] = {
+        "files": (None, None, {}),
+        "target": (target, target.name, {}),
+        "mapping": ({PULLED: target}, None, {PULLED: target.name}),
+    }
+    for form, (upstream, upstream_key, upstream_keys) in forms.items():
+        puller = Puller(list(PULLED_DATA))
+        manifest = run(workflow({PULLED: copied}, tmp_path / form), puller, upstream=upstream)
+        assert published(tmp_path / form) == [target_dir(tmp_path / form, TASK, manifest.key).name], form
+        assert (manifest.upstream_key, manifest.upstream_keys) == (upstream_key, upstream_keys), form
+        assert (manifest.partitions, manifest.rows_in) == (list(PULLED_DATA), 0), form
+        assert_pulled(puller)
+
+
+def test_a_second_random_resource_is_refused(tmp_path: Path, pulled: Resource) -> None:
+    """docs/library.md, "Resources and access modes": a bundle is "driven by exactly one, streamed or pulled", so "a
+    second `random`, is a `ConfigError` at its `access`"."""
+    out = tmp_path / "out"
+    with pytest.raises(ConfigError) as caught:
+        run(workflow({"a": pulled, "b": pulled}, out), Puller([]))
+    assert str(caught.value) == "inputs.b.access: a task is driven by one resource: 'a' already does"
+    assert published(out) == []
+
+
+# --- a source that lists no partition ---
+
+
+# Quoted by the guides; `test_guides.py` checks the quote.
+@register_reader
+class SparseReader(BasinsReader):
+    """The sample's reader over an archive that may hold no basin yet."""
+
+    name = "basins-sparse"
+    ACCEPTS_EMPTY_LISTING = True
+
+
+@pytest.fixture
+def bare(tmp_path: Path) -> Path:
+    """An archive holding attributes and no partition."""
+    return write_archive(tmp_path / "bare.npz", {}, **ATTRIBUTES)
+
+
+class Teller(Collector):
+    """A consumer keeping the name of each call it receives, a partition's end among them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def begin(self, directory: Path, resources: Resources) -> None:
+        self.calls.append("begin")
+
+    def consume(self, directory: Path, batch: Batch) -> None:
+        self.calls.append("consume")
+
+    def end_partition(self, directory: Path, label: Partition) -> None:
+        self.calls.append("end_partition")
+
+    def finish(self, directory: Path) -> int:
+        self.calls.append("finish")
+        return super().finish(directory)
+
+
+NOTHING_CLEANED = {
+    "rows_in": 0,
+    "rows_out": 0,
+    "drops": {"flatline.low+high": 0, "ordering.day.duplicate": 0, "ordering.day.out_of_order": 0},
+    "fills": {},
+    "first_rows": {},
+}
+
+
+@pytest.mark.parametrize(
+    ("access", "prefetch", "rules", "reports"),
+    [
+        (AccessMode.STREAM, 0, RULES, {"report.json": NOTHING_CLEANED}),
+        (AccessMode.STREAM, 2, RULES, {"report.json": NOTHING_CLEANED}),
+        (AccessMode.RANDOM, 0, (), {}),
+    ],
+    ids=["stream", "prefetched", "pulled"],
+)
+def test_a_driver_that_lists_no_partition_publishes(
+    tmp_path: Path,
+    bare: Path,
+    access: AccessMode,
+    prefetch: int,
+    rules: tuple[dict[str, Any], ...],
+    reports: dict[str, Any],
+) -> None:
+    """The target is published, its manifest naming no partition: the consumer is told of no batch and of no end, and a
+    streamed task's report counts no row."""
+    out = tmp_path / "out"
+    teller = Teller()
+    driver = resource("basins-sparse", bare, READINGS_COLUMNS, access, rules)
+    manifest = run(workflow({READINGS: driver}, out, prefetch), teller)
+    assert teller.calls == ["begin", "finish"]
+    target = target_dir(out, TASK, manifest.key)
+    written = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in target.iterdir()}
+    recorded = written.pop("manifest.json")
+    assert (recorded["partitions"], recorded["rows_in"], recorded["rows_out"]) == ([], 0, 0)
+    assert written == reports
+
+
+def test_a_table_and_a_lookup_that_list_no_partition(tmp_path: Path, sources: Sources, bare: Path) -> None:
+    """Beside a stream of two basins, the table is a batch of the contract's names and dtypes without a row, and the
+    lookup lists no label and refuses any."""
+    inputs = bundle(sources)
+    inputs[CATALOGUE] = resource("basins-sparse", bare, CATALOGUE_COLUMNS, AccessMode.TABLE)
+    inputs[GAUGES] = resource("basins-sparse", bare, GAUGES_COLUMNS, AccessMode.LOOKUP)
+
+    def ask(resources: Resources) -> None:
+        no_rows = {column.name: np.empty(0, column.numpy_dtype) for column in CATALOGUE_COLUMNS}
+        assert_batch(resources.table(CATALOGUE), no_rows, FLAT_PARTITION)
+        assert resources.partitions(GAUGES) == ()
+        for label in ("north", FLAT_PARTITION):
+            with pytest.raises(ReaderError) as caught:
+                resources.lookup(GAUGES, label)
+            assert str(caught.value) == f"source={bare} batch=0 rows=0-?: no partition {label!r} in the source"
+
+    assert run(workflow(inputs, tmp_path / "out"), Asker(ask)).partitions == LABELS
+
+
+def test_an_empty_table_without_columns_is_refused(tmp_path: Path, sources: Sources, bare: Path) -> None:
+    """A subclass of `Resource` may declare an empty contract in any mode: over no partition its table is refused as
+    over one."""
+    refusal = "no column to read: a contract without columns serves the attributes only"
+    for source in (sources.catalogue, bare):
+        inputs = bundle(sources)
+        inputs[CATALOGUE] = Bare(reader="basins-sparse", source=str(source), access=AccessMode.TABLE)
+        with pytest.raises(ReaderError) as caught:
+            run(workflow(inputs, tmp_path / "out"), Asker(lambda resources: resources.table(CATALOGUE)))
+        assert str(caught.value) == f"source={source} batch=0 rows=0-?: {refusal}"
+
+
+def test_an_accepting_reader_still_needs_a_file(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    absent = tmp_path / "absent.npz"
+    with pytest.raises(ReaderError) as caught:
+        run(workflow({READINGS: resource("basins-sparse", absent, READINGS_COLUMNS, AccessMode.STREAM)}, out), Teller())
+    assert str(caught.value) == f"source={absent} batch=0 rows=0-?: source not found: no file to read"
+    assert published(out) == []
+
+
+@pytest.mark.parametrize("name", [READINGS, CATALOGUE, GAUGES], ids=["stream", "table", "lookup"])
+def test_a_reader_that_does_not_opt_in_keeps_the_refusal(
+    tmp_path: Path, sources: Sources, bare: Path, name: str
+) -> None:
+    out = tmp_path / "out"
+    with pytest.raises(ReaderError) as caught:
+        run(replaced(workflow(bundle(sources), out), name, source=str(bare)), Recorder())
+    assert str(caught.value) == f"source={bare} batch=0 rows=0-?: no partition to read"
+    assert published(out) == []
+
+
 # --- labels and locations ---
 
 
@@ -1533,6 +1953,11 @@ EMPTY_NAME = ("inputs.", "a resource name cannot be empty")
             "resource name 'a.b' holds '.': a name is one path segment",
         ),
         (
+            lambda inputs: {**inputs, 1: inputs[GAUGES]},
+            "inputs.1",
+            "resource name 1 is not a str: a name is one path segment",
+        ),
+        (
             lambda inputs: {name: item for name, item in inputs.items() if name != READINGS},
             "inputs",
             "a task is driven by one resource: none has access stream or random",
@@ -1571,7 +1996,7 @@ def test_a_bundle_run_task_refuses(
 
 def test_an_empty_name_is_located_in_the_file_that_set_it(tmp_path: Path, sources: Sources) -> None:
     data = base_config(sources, tmp_path / "out")
-    data["inputs"][""] = data["inputs"][GAUGES]
+    data["inputs"][""] = copy.deepcopy(data["inputs"][GAUGES])  # apart: one mapping would be written as an alias
     config = write_yaml(tmp_path / "base.yaml", data)
     overlay = write_yaml(tmp_path / "overlay.yaml", {"inputs": {GAUGES: {"source": str(sources.gauges)}}})
     with pytest.raises(ConfigError) as caught:
@@ -1591,6 +2016,331 @@ def test_a_bundle_load_config_refuses(tmp_path: Path, sources: Sources) -> None:
     assert str(caught.value) == f"{none}: inputs: a task is driven by one resource: none has access stream or random"
 
 
+def load_error(model: type[Frozen], config: Path, overlays: Sequence[Path] = (), sets: Sequence[str] = ()) -> str:
+    """The text of the `ConfigError` that loading `config` as the root `model` raises."""
+    with pytest.raises(ConfigError) as caught:
+        load_config(model, config, overlays, sets)
+    return str(caught.value)
+
+
+def station_config(tmp_path: Path, sources: Sources, **station: Any) -> Path:
+    """The sample's configuration file, its station resource without `columns` and updated by `station`."""
+    data = base_config(sources, tmp_path / "out")
+    del data["inputs"][STATION]["columns"]
+    data["inputs"][STATION].update(station)
+    return write_yaml(tmp_path / "base.yaml", data)
+
+
+def test_an_attrs_resource_without_columns_reads_its_attributes(tmp_path: Path, sources: Sources) -> None:
+    root = load_config(BasinsWorkflow, station_config(tmp_path, sources), [], [])
+    station = root.inputs[STATION]
+    assert station.columns == ()
+    assert Resource.model_validate(station.model_dump(mode="json")) == station  # the empty contract left out
+    recorder = Recorder()
+    manifest = run(root, recorder)
+    assert recorder.attrs == ATTRIBUTES
+    assert "columns" not in manifest.sections[STATION]
+
+
+def test_an_empty_contract_reads_the_attributes_and_no_row(tmp_path: Path, sources: Sources) -> None:
+    station = load_config(BasinsWorkflow, station_config(tmp_path, sources), [], []).inputs[STATION]
+    reader = build_reader(station, BATCH_ROWS)
+    refusal = "no column to read: a contract without columns serves the attributes only"
+    for read in (reader.batches, partial(reader.read_partition, FLAT_PARTITION)):
+        with pytest.raises(ReaderError) as caught:
+            next(read())
+        assert str(caught.value) == f"source={sources.station} batch=0 rows=0-?: {refusal}"
+    assert reader.attrs() == ATTRIBUTES
+
+
+@pytest.mark.parametrize("access", ["stream", "table", "lookup", "random"])
+def test_a_resource_of_another_mode_without_columns_is_refused(tmp_path: Path, sources: Sources, access: str) -> None:
+    config = station_config(tmp_path, sources, access=access)
+    assert load_error(BasinsWorkflow, config) == "merged config: inputs.station.columns: Field required"
+
+
+@pytest.mark.parametrize("access", [mode.value for mode in AccessMode])
+def test_an_empty_contract_is_refused_in_every_mode(tmp_path: Path, sources: Sources, access: str) -> None:
+    config = station_config(tmp_path, sources, access=access, columns=[])
+    message = "Tuple should have at least 1 item after validation, not 0"
+    assert load_error(BasinsWorkflow, config) == f"{config}: inputs.station.columns: {message}"
+    with pytest.raises(ValidationError, match=message):
+        Resource(reader="npy", source="up1/readings", columns=(), access=AccessMode(access))
+
+
+def test_a_resource_stating_its_columns_hashes_as_before() -> None:
+    """The literals were printed before an `attrs` resource could omit its columns."""
+    columns = (Column(name="day", dtype=Dtype.INT64, role=Role.TIME),)
+    hashes = {
+        access: Resource(reader="npy", source="up1/readings", columns=columns, access=access).content_hash
+        for access in (AccessMode.STREAM, AccessMode.ATTRS)
+    }
+    assert hashes == {
+        AccessMode.STREAM: "c90990ef75d3408ad3bb004d6314ab4b5a0b3d7ff085a1314e4b10d22771723b",
+        AccessMode.ATTRS: "3942a2d3392b71c6151b63500149b262550d5bbba8728dd352e1f7bf24859bd1",
+    }
+
+
+def test_a_reader_finding_its_files_by_column_name_needs_the_columns(tmp_path: Path, sources: Sources) -> None:
+    """The documented limit: `npy` keeps the files its contract names, so an empty contract finds none."""
+    directory = tmp_path / "station"
+    directory.mkdir()
+    np.save(directory / "area.npy", np.ones(1))
+    station = Resource.model_validate({"reader": "npy", "source": str(directory), "access": "attrs"})
+    out = tmp_path / "out"
+    with pytest.raises(ReaderError) as caught:
+        run(workflow({READINGS: bundle(sources)[READINGS], STATION: station}, out), Collector())
+    assert str(caught.value) == f"source={directory} batch=0 rows=0-?: source not found: no file to read"
+    assert published(out) == []
+
+
+UNREAD = {"reader": "npy", "source": "up1/readings", "access": "attrs"}  # an `attrs` resource without `columns`
+DAY_COLUMNS = (Column(name="day", dtype=Dtype.INT64, role=Role.TIME),)
+
+
+@pytest.mark.parametrize("access", [mode.value for mode in AccessMode])
+def test_a_resource_stating_its_columns_reads_strict_json(access: str) -> None:
+    """A validator of the input would hand the strict fields Python objects, whose lists and strings they refuse."""
+    section = {**UNREAD, "access": access, "columns": [{"name": "day", "dtype": "int64", "role": "time"}]}
+    stated = Resource(reader="npy", source="up1/readings", columns=DAY_COLUMNS, access=AccessMode(access))
+    assert Resource.model_validate_json(json.dumps(section), strict=True) == stated
+
+
+def test_a_typed_call_may_omit_the_columns_of_an_attrs_resource_only() -> None:
+    """No type checker flags the other modes: `columns` has a default, refused when the call runs."""
+    assert Resource(reader="npy", source="up1/readings", access=AccessMode.ATTRS) == Resource.model_validate(UNREAD)
+    with pytest.raises(ValidationError) as caught:
+        Resource(reader="npy", source="up1/readings", access=AccessMode.STREAM)
+    stated = {**UNREAD, "access": AccessMode.STREAM}
+    assert caught.value.errors(include_url=False) == [
+        {"type": "missing", "loc": ("columns",), "msg": "Field required", "input": stated}
+    ]
+
+
+class Defaulted(Resource):
+    """A subclass stating its contract as a default."""
+
+    columns: tuple[Column, ...] = DAY_COLUMNS
+
+
+class Produced(Resource):
+    """The same through a default factory."""
+
+    columns: tuple[Column, ...] = Field(default_factory=lambda: DAY_COLUMNS)
+
+
+class Reused(Resource):
+    """The same, the default added to the parent's own declaration."""
+
+    columns: Annotated[tuple[Column, ...], Resource.model_fields["columns"]] = DAY_COLUMNS
+
+
+class Aliased(Resource):
+    """A subclass reading its contract under another name."""
+
+    columns: tuple[Column, ...] = Field(alias="contract", min_length=1)
+
+
+class Renamed(Resource):
+    """The same through an alias generator, which renames the inherited field."""
+
+    model_config = ConfigDict(alias_generator=lambda name: "contract" if name == "columns" else name)
+
+
+class Required(Resource):
+    """A subclass requiring a contract in a field of its own."""
+
+    columns: tuple[Column, ...] = Field(min_length=1, description="what the station logs")
+
+
+class Named(Resource):
+    """A subclass whose contract lists its columns by name, an empty one passed on."""
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def _values(cls, names: Any) -> Any:
+        return [{"name": name, "dtype": "int64", "role": "value"} for name in names] or names
+
+
+class Cased(Resource):
+    """A subclass whose keys are in camel case, which leaves `columns` its name."""
+
+    model_config = ConfigDict(alias_generator=to_camel)
+
+
+class Checked(Resource):
+    """A subclass whose configuration validates its defaults."""
+
+    model_config = ConfigDict(validate_default=True)
+
+
+class Worded(Resource):
+    """A subclass read by its attributes only, its mode typed as text."""
+
+    access: Literal["attrs"] = "attrs"  # type: ignore[assignment]
+
+
+class Trimmed(Resource):
+    """A subclass whose validator drops the time columns it is given."""
+
+    @field_validator("columns")
+    @classmethod
+    def _untimed(cls, columns: tuple[Column, ...]) -> tuple[Column, ...]:
+        return tuple(column for column in columns if column.role is not Role.TIME)
+
+
+class Bare(Resource):
+    """A subclass whose own field is an empty contract by default."""
+
+    columns: tuple[Column, ...] = ()
+
+
+class Columnless(Resource):
+    """A subclass whose contract is a class variable, empty."""
+
+    columns: ClassVar[tuple[Column, ...]] = ()  # type: ignore[misc]
+
+
+class Tagged(Defaulted):
+    """A subclass told from a plain resource by a setting of its own."""
+
+    network: str
+
+
+class Logged(Frozen):
+    """A project's own section, which names no column."""
+
+    reader: str
+    source: str
+    access: Literal["attrs"]
+
+
+class Stationed[R: Resource](Frozen):
+    """A root whose station is a resource of type `R`."""
+
+    station: R
+
+
+@pytest.mark.parametrize(
+    ("subclass", "stated"),
+    [
+        (Defaulted, {}),
+        (Produced, {}),
+        (Reused, {}),
+        (Aliased, {"contract": DAY_COLUMNS}),
+        (Renamed, {"contract": DAY_COLUMNS}),
+    ],
+    ids=["default", "default-factory", "default-of-the-parents-field", "alias", "alias-generator"],
+)
+@pytest.mark.parametrize("access", ["attrs", "stream"])
+def test_a_subclass_declaring_its_columns_hashes_as_a_resource_stating_them(
+    subclass: type[Resource], stated: dict[str, Any], access: str
+) -> None:
+    section = {**UNREAD, "access": access}
+    station = subclass.model_validate({**section, **stated})
+    assert station.columns == DAY_COLUMNS
+    assert station.content_hash == Resource.model_validate({**section, "columns": DAY_COLUMNS}).content_hash
+
+
+def test_a_subclass_with_a_default_contract_runs_as_a_resource_stating_it(tmp_path: Path, sources: Sources) -> None:
+    """`npy` finds its files by column name, so a run over an emptied contract finds none; the key is the stated
+    contract's, so the second run reuses the first one's target."""
+    directory = tmp_path / "station"
+    directory.mkdir()
+    np.save(directory / "day.npy", np.arange(3))
+    section = {**UNREAD, "source": str(directory)}
+    config = write_yaml(tmp_path / "base.yaml", {"station": section})
+    defaulted = load_config(Stationed[Defaulted], config, [], []).station
+    stated = Resource.model_validate({**section, "columns": DAY_COLUMNS})
+    first, second = (
+        run(workflow({READINGS: bundle(sources)[READINGS], STATION: station}, tmp_path / "out"), Collector())
+        for station in (defaulted, stated)
+    )
+    assert first.built and not second.built
+    assert second.key == first.key
+
+
+@pytest.mark.parametrize(
+    ("root", "missing"), [(Stationed[Required], "columns"), (Stationed[Aliased], "contract")], ids=["required", "alias"]
+)
+def test_a_subclass_requiring_its_own_columns_refuses_their_omission(
+    tmp_path: Path, root: type[Frozen], missing: str
+) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"station": UNREAD})
+    assert load_error(root, config) == f"merged config: station.{missing}: Field required"
+
+
+def test_a_subclass_may_make_its_columns_a_class_variable() -> None:
+    class Fixed(Resource):  # defined here: a validator bound to the field it drops would refuse the class itself
+        columns: ClassVar[tuple[Column, ...]] = DAY_COLUMNS  # type: ignore[misc]
+
+    station: Resource = Fixed.model_validate(UNREAD)
+    assert station.columns == DAY_COLUMNS
+
+
+@pytest.mark.parametrize(
+    "subclass",
+    [Cased, Renamed, Named, Checked, Worded],
+    ids=["same-name", "alias-generator", "own-validator", "validated-defaults", "text-access"],
+)
+def test_a_subclass_keeping_the_field_may_omit_its_columns(subclass: type[Resource]) -> None:
+    station = subclass.model_validate(UNREAD)
+    assert station.columns == ()
+    assert subclass.model_validate(station.model_dump(mode="json")) == station
+
+
+@pytest.mark.parametrize(
+    ("root", "missing"),
+    [(Stationed[Cased], "columns"), (Stationed[Renamed], "contract"), (Stationed[Checked], "columns")],
+    ids=["same-name", "alias-generator", "validated-defaults"],
+)
+def test_a_subclass_keeping_the_field_requires_it_in_another_mode(
+    tmp_path: Path, root: type[Frozen], missing: str
+) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"station": {**UNREAD, "access": "stream"}})
+    assert load_error(root, config) == f"merged config: station.{missing}: Field required"
+
+
+@pytest.mark.parametrize("subclass", [Bare, Columnless], ids=["default", "class-variable"])
+def test_a_subclass_declaring_an_empty_contract_keeps_it_in_another_mode(subclass: type[Resource]) -> None:
+    assert subclass.model_validate({**UNREAD, "access": "stream"}).columns == ()
+
+
+def test_a_stated_contract_a_subclass_empties_is_not_missing() -> None:
+    assert Trimmed.model_validate({**UNREAD, "access": "stream", "columns": DAY_COLUMNS}).columns == ()
+
+
+def test_a_setting_of_its_own_tells_a_subclass_from_a_resource() -> None:
+    """docs/library.md, "Resources and access modes": in a union of the two, `Resource` accepts the omission too."""
+    either: TypeAdapter[Resource] = TypeAdapter(Resource | Tagged)
+    tagged = either.validate_python({**UNREAD, "network": "coast"})
+    assert isinstance(tagged, Tagged) and tagged.columns == DAY_COLUMNS
+    assert either.validate_python(UNREAD) == Resource.model_validate(UNREAD)
+
+
+# A type adapter for each order: Pydantic caches a generic model by its union's members, whatever their order.
+@pytest.mark.parametrize("either", [Resource | Logged, Logged | Resource], ids=["last", "first"])
+def test_an_omitted_contract_leaves_a_union_to_the_projects_own_section(either: Any) -> None:
+    assert type(TypeAdapter(either).validate_python(UNREAD)) is Logged
+
+
+@pytest.mark.parametrize(
+    ("either", "chosen"),
+    [
+        (Defaulted | Resource, Defaulted),
+        (Resource | Defaulted, Resource),
+        (Annotated[Logged | Resource, Field(union_mode="left_to_right")], Logged),
+        (Annotated[Resource | Logged, Field(union_mode="left_to_right")], Resource),
+    ],
+    ids=["subclass-first", "subclass-last", "own-section-first-left-to-right", "own-section-last-left-to-right"],
+)
+def test_of_two_types_fitting_an_omitted_contract_alike_a_union_takes_the_first(
+    either: Any, chosen: type[Frozen]
+) -> None:
+    """docs/library.md, "Resources and access modes": a project lists its own type before `Resource`."""
+    assert type(TypeAdapter(either).validate_python(UNREAD)) is chosen
+
+
 class SharedRoot(Frozen):
     """A root whose resource is a top-level field of its own, as resources several tasks share are."""
 
@@ -1603,6 +2353,343 @@ def test_a_top_level_resource_with_rules_off_the_stream_is_refused_at_load(tmp_p
     with pytest.raises(ConfigError) as caught:
         load_config(SharedRoot, config, [], [])
     assert str(caught.value) == f"{config}: shared.rules: rules bind to the streamed resource"
+
+
+class Section(Frozen):
+    """One task's section of a root of several tasks: its bundle, and a setting of its own."""
+
+    summary: dict[str, Resource]
+    note: str
+
+
+class Loose(Frozen):
+    """A section whose mapping is not typed as resources."""
+
+    summary: dict[str, Any]
+
+
+class Listed(Frozen):
+    """A section holding its bundles in a list."""
+
+    summaries: tuple[dict[str, Resource], ...]
+
+
+class Counted(Frozen):
+    """A section naming its resources by number."""
+
+    counts: dict[int, Resource]
+
+
+class Lone[S: Frozen](Frozen):
+    """A section holding one section of type `S`, in no mapping."""
+
+    held: S
+
+
+class Mixed(Frozen):
+    """A section whose mapping holds a resource beside a section of another type."""
+
+    parts: dict[str, Resource | LoggingSection]
+
+
+class Pool(RootModel[dict[str, Resource]]):
+    """A bundle wrapped in a root model, whose value sits at the model's own path."""
+
+
+class Pooled(Frozen):
+    pool: Pool
+
+
+class Open(Frozen):
+    """A section whose undeclared keys each hold a bundle, typed in Pydantic's documented form."""
+
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, dict[str, Resource]] = Field(init=False)
+
+
+class Nested[S: Frozen](Frozen):
+    """A root whose section `tasks` nests a bundle."""
+
+    tasks: S
+
+
+class Tasks(Frozen):
+    """A root of several tasks, each section under its task's name."""
+
+    tasks: dict[str, Section]
+
+
+def one_task(sources: Sources, **readings: Any) -> dict[str, Any]:
+    """The sample's readings, updated by `readings`, and its gauges, as a file holds them: one task's bundle."""
+    inputs = base_config(sources, Path("out"))["inputs"]
+    return {READINGS: {**inputs[READINGS], **readings}, GAUGES: inputs[GAUGES]}
+
+
+@pytest.mark.parametrize(
+    ("model", "wrap", "at"),
+    [
+        (Nested[Section], lambda bundle: {"tasks": {"summary": bundle, "note": "x"}}, "tasks.summary"),
+        (Tasks, lambda bundle: {"tasks": {"day": {"summary": bundle, "note": "x"}}}, "tasks.day.summary"),
+        (Nested[Pooled], lambda bundle: {"tasks": {"pool": bundle}}, "tasks.pool"),
+        (Pooled, lambda bundle: {"pool": bundle}, "pool"),
+        (Nested[Open], lambda bundle: {"tasks": {"more": bundle}}, "tasks.more"),
+    ],
+    ids=["field", "mapping-of-sections", "nested-root-model", "top-level-root-model", "typed-extras"],
+)
+def test_a_bundle_wherever_it_nests_is_built_at_load(
+    tmp_path: Path, sources: Sources, model: type[Frozen], wrap: Callable[[dict[str, Any]], dict[str, Any]], at: str
+) -> None:
+    config = write_yaml(tmp_path / "base.yaml", wrap(one_task(sources, reader="absent")))
+    located = f"{config}: {at}.{READINGS}.reader: unknown reader 'absent'; registered readers: "
+    assert load_error(model, config).startswith(located)
+
+
+def test_a_nested_bundle_without_a_driver_is_refused_at_load(tmp_path: Path, sources: Sources) -> None:
+    data = {"tasks": {"summary": one_task(sources, access="lookup"), "note": "x"}}
+    config = write_yaml(tmp_path / "base.yaml", data)
+    message = "a task is driven by one resource: none has access stream or random"
+    assert load_error(Nested[Section], config) == f"{config}: tasks.summary: {message}"
+
+
+def test_a_valid_nested_bundle_loads(tmp_path: Path, sources: Sources) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"summary": one_task(sources), "note": "x"}})
+    built = bundle(sources)
+    root = load_config(Nested[Section], config, [], [])
+    assert root.tasks.summary == {READINGS: built[READINGS], GAUGES: built[GAUGES]}
+
+
+def test_a_valid_bundle_in_a_root_model_loads(tmp_path: Path, sources: Sources) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"pool": one_task(sources)})
+    built = bundle(sources)
+    assert load_config(Pooled, config, [], []).pool.root == {READINGS: built[READINGS], GAUGES: built[GAUGES]}
+
+
+class Retired(Frozen):
+    """A section whose bundle sits under a deprecated field."""
+
+    summary: dict[str, Resource] = Field(deprecated="name the bundle `daily`")
+
+
+def test_a_deprecated_field_of_a_section_is_checked_without_a_warning(tmp_path: Path, sources: Sources) -> None:
+    valid = write_yaml(tmp_path / "valid.yaml", {"tasks": {"summary": one_task(sources)}})
+    refused = write_yaml(tmp_path / "refused.yaml", {"tasks": {"summary": one_task(sources, reader="absent")}})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        load_config(Nested[Retired], valid, [], [])
+        error = load_error(Nested[Retired], refused)
+    located = f"{refused}: tasks.summary.{READINGS}.reader: unknown reader 'absent'; registered readers: "
+    assert error.startswith(located)
+
+
+class Computed(Frozen):
+    """A section whose validator reads a property, which the instance then keeps beside its fields."""
+
+    summary: dict[str, Resource]
+
+    @cached_property
+    def looked_up(self) -> dict[str, Resource]:
+        return {name: resource for name, resource in self.summary.items() if resource.access is AccessMode.LOOKUP}
+
+    @model_validator(mode="after")
+    def _looks_up(self) -> Self:
+        if not self.looked_up:
+            raise ValueError("a summary looks up at least one resource")
+        return self
+
+
+def test_a_property_a_section_keeps_is_no_bundle(tmp_path: Path, sources: Sources) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"summary": one_task(sources)}})
+    section = load_config(Nested[Computed], config, [], []).tasks
+    assert section.looked_up == {GAUGES: bundle(sources)[GAUGES]}  # as a bundle, refused for want of a driver
+
+
+class Grouped(Frozen):
+    """A root whose validator reads its resources grouped by access mode, a property the root then keeps beside its
+    fields and yields with them."""
+
+    flows: Resource
+    gauges: Resource
+    limits: Resource
+
+    @cached_property
+    def by_mode(self) -> dict[AccessMode, dict[str, Resource]]:
+        named = {"flows": self.flows, "gauges": self.gauges, "limits": self.limits}
+        return {
+            mode: {name: item for name, item in named.items() if item.access is mode}
+            for mode in sorted({item.access for item in named.values()})
+        }
+
+    @model_validator(mode="after")
+    def _streams_one(self) -> Self:
+        if len(self.by_mode[AccessMode.STREAM]) != 1:
+            raise ValueError("a task streams one resource")
+        return self
+
+
+def test_a_property_a_root_keeps_is_not_searched_for_bundles(tmp_path: Path, sources: Sources) -> None:
+    inputs = base_config(sources, tmp_path / "out")["inputs"]
+    named = {"flows": inputs[READINGS], "gauges": inputs[GAUGES], "limits": inputs[CATALOGUE]}
+    root = load_config(Grouped, write_yaml(tmp_path / "base.yaml", named), [], [])
+    assert {mode.value: list(group) for mode, group in root.by_mode.items()} == {
+        "lookup": ["gauges"],  # as a bundle, refused for want of a driver, as the next one would be
+        "stream": ["flows"],
+        "table": ["limits"],
+    }
+
+
+def test_a_flat_mapping_a_root_keeps_as_a_property_is_checked_as_a_field(tmp_path: Path, sources: Sources) -> None:
+    """The root yields it with its fields, each checked to one level."""
+    config = write_yaml(tmp_path / "base.yaml", {"summary": one_task(sources)})
+    message = "a task is driven by one resource: none has access stream or random"
+    assert load_error(Computed, config) == f"merged config: looked_up: {message}"
+
+
+class Linked(Frozen):
+    """A section that keeps what a validator links it to."""
+
+    summary: dict[str, Resource]
+    links: Any = None
+
+
+class Linking(Frozen):
+    """A root whose validator links its first section to the root and to itself."""
+
+    day: Linked
+    night: Section
+
+    @model_validator(mode="after")
+    def _links(self) -> Self:
+        object.__setattr__(self.day, "links", {"root": self, "section": self.day})
+        return self
+
+
+def test_a_section_linked_to_the_root_holding_it_is_searched_once(tmp_path: Path, sources: Sources) -> None:
+    data: dict[str, Any] = {
+        "day": {"summary": one_task(sources)},
+        "night": {"summary": one_task(sources), "note": "x"},
+    }
+    root = load_config(Linking, write_yaml(tmp_path / "valid.yaml", data), [], [])
+    assert root.day.links == {"root": root, "section": root.day}
+    data["night"]["summary"] = one_task(sources, reader="absent")
+    config = write_yaml(tmp_path / "refused.yaml", data)
+    located = f"{config}: night.summary.{READINGS}.reader: unknown reader 'absent'; "  # not below `day.links.root`
+    assert load_error(Linking, config).startswith(located)
+
+
+class Shared(Frozen):
+    """A root of a task's section and a resource several tasks share."""
+
+    tasks: Section
+    shared: Resource
+
+
+def test_a_fields_own_error_is_reported_before_a_nested_one(tmp_path: Path, sources: Sources) -> None:
+    summary = one_task(sources, reader="absent")
+    data = {"tasks": {"summary": summary, "note": "x"}, "shared": {**summary[READINGS], "reader": "missing"}}
+    config = write_yaml(tmp_path / "base.yaml", data)
+    assert load_error(Shared, config).startswith(f"{config}: shared.reader: unknown reader 'missing'; ")
+
+
+def test_a_nested_mapping_typed_any_is_no_bundle(tmp_path: Path, sources: Sources) -> None:
+    summary = one_task(sources, reader="absent", access="lookup")  # as a bundle, refused for either
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"summary": summary}})
+    assert load_config(Nested[Loose], config, [], []).tasks.summary == summary
+
+
+def test_a_bundle_in_a_list_is_not_checked_at_load(tmp_path: Path, sources: Sources) -> None:
+    """docs/library.md, "A project's configuration": a nested bundle is found through a section's fields and mappings
+    "but never a list", so this one is checked where it runs."""
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"summaries": [one_task(sources, reader="absent")]}})
+    (summary,) = load_config(Nested[Listed], config, [], []).tasks.summaries
+    assert summary[READINGS].reader == "absent"
+
+
+@pytest.mark.parametrize("kind", [Resource, DatasetSection, LoggingSection])
+def test_a_lone_nested_section_is_not_checked_at_load(tmp_path: Path, sources: Sources, kind: type[Frozen]) -> None:
+    """docs/library.md, "A project's configuration": "a lone resource or section nested there is checked where it
+    runs", though a top-level one is refused for the same name."""
+    absent = one_task(sources, reader="absent")[READINGS]
+    held: dict[type[Frozen], dict[str, Any]] = {
+        Resource: absent,
+        DatasetSection: {name: absent[name] for name in DatasetSection.model_fields if name in absent},
+        LoggingSection: {"format": "absent"},
+    }
+    data = {"held": held[kind]}
+    config = write_yaml(tmp_path / "nested.yaml", {"tasks": data})
+    assert load_config(Nested[Lone[kind]], config, [], []).tasks.held == kind.model_validate(held[kind])  # type: ignore[valid-type]
+    assert "unknown" in load_error(Lone[kind], write_yaml(tmp_path / "top.yaml", data))  # type: ignore[valid-type]
+
+
+def test_a_nested_mapping_of_a_resource_beside_another_type_is_no_bundle(tmp_path: Path, sources: Sources) -> None:
+    parts = {READINGS: one_task(sources, reader="absent")[READINGS], "logging": {"level": "INFO"}}
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"parts": parts}})
+    loaded = load_config(Nested[Mixed], config, [], []).tasks.parts
+    assert {name: type(part) for name, part in loaded.items()} == {READINGS: Resource, "logging": LoggingSection}
+
+
+def test_a_nested_resource_named_by_number_is_refused_at_load(tmp_path: Path, sources: Sources) -> None:
+    config = write_yaml(tmp_path / "base.yaml", {"tasks": {"counts": {1: one_task(sources)[READINGS]}}})
+    message = "resource name 1 is not a str: a name is one path segment"
+    assert load_error(Nested[Counted], config) == f"{config}: tasks.counts.1: {message}"
+
+
+def aliased_config(tmp_path: Path, sources: Sources) -> Path:
+    """The sample's configuration file, its gauges read by a fifth resource too, `spare`, one mapping through a YAML
+    anchor."""
+    data = base_config(sources, tmp_path / "out")
+    data["inputs"]["spare"] = data["inputs"][GAUGES]
+    return write_yaml(tmp_path / "base.yaml", data)
+
+
+@pytest.mark.parametrize("alias", ["spare", GAUGES])
+def test_an_overlay_into_a_shared_resource_is_named_at_every_alias(
+    tmp_path: Path, sources: Sources, alias: str
+) -> None:
+    overlay = write_yaml(tmp_path / "overlay.yaml", {"inputs": {alias: {"reader": "absent"}}})
+    error = load_error(BasinsWorkflow, aliased_config(tmp_path, sources), [overlay])
+    located = f"{overlay}: inputs.gauges.reader: unknown reader 'absent'; registered readers: "
+    assert error.startswith(located)  # at `gauges`, built before `spare`, whichever alias the overlay names
+
+
+def test_a_set_into_a_shared_resource_is_named_at_every_alias(tmp_path: Path, sources: Sources) -> None:
+    error = load_error(BasinsWorkflow, aliased_config(tmp_path, sources), sets=["inputs.spare.options.bad=1"])
+    assert error == "--set: inputs.gauges.options.bad: Extra inputs are not permitted"
+
+
+def test_a_valid_overlay_into_a_shared_resource_changes_every_alias(tmp_path: Path, sources: Sources) -> None:
+    overlay = write_yaml(tmp_path / "overlay.yaml", {"inputs": {"spare": {"access": "table"}}})
+    inputs = load_config(BasinsWorkflow, aliased_config(tmp_path, sources), [overlay], []).inputs
+    built = resource("basins", sources.gauges, GAUGES_COLUMNS, AccessMode.TABLE)
+    assert inputs[GAUGES] == inputs["spare"] == built
+    assert inputs[GAUGES].content_hash == inputs["spare"].content_hash == built.content_hash
+
+
+class Templated(Frozen):
+    """A root whose resource takes a column and a rule from its templates, through YAML anchors."""
+
+    templates: dict[str, Any]
+    shared: Resource
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (
+            {"day": {"nullable": True}},
+            "shared.columns.0.nullable: only float columns may be nullable: NaN marks a missing value",
+        ),
+        ({"flat": {"columns": ["low"]}}, "shared.rules.0: a flatline rule compares two or more columns"),
+    ],
+    ids=["an-entry-of-the-item", "the-item-itself"],
+)
+def test_a_list_item_changed_through_an_anchor_names_the_overlay(
+    tmp_path: Path, sources: Sources, change: dict[str, Any], refusal: str
+) -> None:
+    shared = base_config(sources, tmp_path / "out")["inputs"][READINGS]
+    templates = {"day": shared["columns"][0], "flat": shared["rules"][0]}
+    config = write_yaml(tmp_path / "base.yaml", {"templates": templates, "shared": shared})
+    overlay = write_yaml(tmp_path / "overlay.yaml", {"templates": change})
+    assert load_error(Templated, config, [overlay]) == f"{overlay}: {refusal}"
 
 
 @pytest.mark.parametrize("name", ["stream", READINGS, CATALOGUE])
@@ -1628,6 +2715,7 @@ def test_a_section_named_like_a_resource_or_the_stream_is_refused(tmp_path: Path
             "no resource 'absent'; the task's resources: catalogue, gauges, readings, station",
         ),
         (lambda resources: resources.lookup(GAUGES, "west"), ReaderError, "no partition 'west' in the source"),
+        (lambda resources: resources.lookup(GAUGES, None), ReaderError, "no partition None in the source"),
     ],
 )
 def test_resources_refuse(

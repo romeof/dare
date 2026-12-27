@@ -1,8 +1,9 @@
 # Partitions
 
 A source is a sequence of partitions: entities of variable length, such as one file per station, each known by a label
-unique within its source. A source without partitions is the one-partition case, its label `FLAT_PARTITION` (`""`), read
-by the same code. Every reader streams partitions, and every target records them.
+unique within its source. A flat source, whose one partition has no name, lists one label, `FLAT_PARTITION` (`""`), and
+is read by the same code; only a reader class that accepts an empty listing lists none ([The listing](#the-listing)).
+Every reader streams partitions, and every target records them.
 
 Reader sessions, `hold`, `attrs` and locations counted within a partition are recorded in [ADR
 0010](adr/0010-reader-sessions.md), the keyless ordering rule in [ADR 0012](adr/0012-registered-rule-families.md), and
@@ -44,9 +45,24 @@ SingleFileReader)`.
 ## The listing
 
 `partitions()` lists the source once per call outside a session, and once per session inside one, which keeps the
-listing. An empty listing, a label that is not a string, a label listed twice, or
+listing. An empty listing, unless the reader's class accepts one, a label that is not a string, a label listed twice, or
 an `OSError` or library error raised while listing is a `ReaderError` at the configured source, batch 0, row 0. Each
 label is a small value that pickles, so a listing can be handed to other processes.
+
+A class accepts an empty listing with `ACCEPTS_EMPTY_LISTING = True`, as [`library.md`](library.md#the-reader) shows.
+Its source then reads as empty: no batch, no partition end, a table of no rows, a lookup that lists no label. The
+limits:
+
+- **Columns unchecked.** No partition is read, so nothing compares the source's columns with the contract; only
+  Preprocessing compares its input's stored schema.
+- **A failed listing looks the same.** DARE cannot tell a source that holds no partition from a listing that failed to
+  find any, so a reader raises in `_partitions` when its source cannot be listed. A key hashes no code: a target
+  published over such a listing is reused after the reader is corrected, until it is rebuilt or removed.
+- **The second listing.** DARE's own tasks and `produce` list the input again for the stream. Should that listing come
+  back empty, every recorded partition is left without rows, where the run failed before; only Reading, and `produce`
+  without `upstream`, then check that the input files are unchanged.
+- **A file is still needed.** A source that names no file is an error, and a reader of one file per partition has no
+  file when it has no partition, so it needs one that is always there.
 
 ## The re-read
 
@@ -59,9 +75,9 @@ raised by the call itself.
   one.
 - **Nothing kept between calls, outside a session.** Each call lists the source again and opens its own handles,
   released when the generator ends or is closed, so repeated calls give identical values and dtypes; inside a session
-  the listing and the handles are the session's. A worker process builds the reader
-  from the same `DatasetSection` (`build_reader`) and reads the same batches; `dev/tests/test_partitions.py` proves it
-  in a spawned process.
+  the listing and the handles are the session's. A worker process builds the reader from the same section
+  (`build_reader`), under `run_task` the one `Resources.section` returns, and reads the same batches;
+  `dev/tests/test_partitions.py` proves it in a spawned process.
 - **One read at a time per reader.** Errors are located through the reader's `location`, as in the stream, so a reader
   serves one read at a time for exact locations; concurrent reads use one reader each. Reads sharing a held handle take
   it in turn. Inside a session, a read started while another read of the reader is suspended is a `ValueError`, and a
@@ -71,8 +87,8 @@ raised by the call itself.
   read, since nothing is kept between calls; a later benchmark measures it. A task run through `run_task` lists each
   source once, in its session.
 - **Pulled.** A task driven by a `random` resource reads its partitions this way, through `Resources.lookup`, in the
-  consumer's own order and inside that resource's one-pass session; a worker process builds its own reader and calls
-  `read_partition` ([`library.md`](library.md#pulled-partitions)).
+  consumer's own order and inside that resource's one-pass session; a worker process builds its own reader from the
+  section `Resources.section` returns and calls `read_partition` ([`library.md`](library.md#pulled-partitions)).
 
 ## Sessions
 
@@ -133,7 +149,8 @@ refuses, each as a `TargetError` naming the file:
 - an index beside no manifest, or whose labels differ from the manifest's `partitions`;
 - an index whose rows do not sum to the manifest's `rows_out`, the rows the target stores; without this check an index
   short of the stored rows would end the stream early;
-- a manifest of several partitions without an index.
+- a manifest of several partitions without an index;
+- a manifest that records rows but no partition, beside no index.
 
 A partition boundary inside a row group, or a range of rows ending beyond the stored rows, is a `ContractError` naming
 the part. A split moved along row-group edges that keeps the labels and the total stays undetectable, since the manifest
@@ -151,14 +168,17 @@ per-batch overhead in every task.
 
 Every manifest records `partitions`, the labels in stream order with the empty ones, and `widened`, the columns whose
 stored integer dtype the reader widens to the contract's (declared through `Reader.widened`, checked against the
-contract by `build_reader`). A manifest written before partitions existed reads as one flat partition without widenings.
-The labels and widenings are those of the task's own reader: Preprocessing keeps the labels of its input and widens
-nothing.
+contract by `build_reader`). `converted`, the columns the reader declares that it casts (`Reader.converted`, checked
+there too; [`library.md`](library.md#the-reader) says which casts to declare), is present only when it declares any. A
+manifest written before partitions existed reads as one flat partition without widenings. The labels and declarations
+are those of the task's own reader: Preprocessing keeps the labels of its input, and widens and converts nothing.
 
 ## One partition
 
 A source of one partition, flat or labelled, writes no index: its target keeps the layout and the row groups it had
-before partitions existed, and its manifest records the one label, which DARE's target reader takes from it.
+before partitions existed, and its manifest records the one label, which DARE's target reader takes from it. A source
+that lists none writes no index either: the manifest records `partitions` `[]`, the one part file holds the schema
+alone, and DARE's target reader lists no label.
 
 ## The rules at a boundary
 

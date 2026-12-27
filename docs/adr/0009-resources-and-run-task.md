@@ -1,6 +1,6 @@
 # ADR 0009: named resources, access modes and `run_task`
 
-Status: accepted, amended by ADR 0013 and ADR 0015
+Status: accepted, amended by ADR 0008, ADR 0013 and ADR 0015
 
 ## Context
 
@@ -17,7 +17,9 @@ manifest, and DARE's rules cleaned only DARE's own Preprocessing.
   section. Amends [ADR 0008](0008-partitions-and-the-library-seam.md): the library gains a second entry beside
   `produce`.
 - **One stream per task.** A bundle streams exactly one resource; a second is a `ConfigError` at its `access`. A table
-  holds one partition: a source of several is a `ReaderError`, since a partitioned source is read by lookup.
+  holds one partition: a source of several is a `ReaderError`, since a partitioned source is read by lookup. Amended
+  2026-12-26: or none, under a reader that accepts an empty listing ([ADR
+  0008](0008-partitions-and-the-library-seam.md)): the table is then a batch of no rows, where the run failed before.
 - **`run_task`.** It runs a project's task over a bundle: every resource's reader and the stream's rules are built
   before any target exists; a `ResourceConsumer` gets the `Resources` object in `begin`, through which it reads every
   resource but the stream by name; the stream's rules clean each batch before the consumer sees it and write
@@ -28,14 +30,22 @@ manifest, and DARE's rules cleaned only DARE's own Preprocessing.
   resources' readers resolve, a file several read entered once, or the key of one upstream target, every file read
   then lying inside it. The order a bundle is written in changes no key. Amends [ADR
   0004](0004-content-addressed-targets.md): `task_key`, and with it every key of Reading, Preprocessing and `produce`,
-  is unchanged.
+  is unchanged. Amended 2026-12-26: for a resource whose `source` is relative to its upstream target, the key also
+  hashes the task of that target, so the targets of two tasks are told apart ([ADR 0015](0015-project-task-keys.md)).
 - **The manifest's `resources`.** A task run through `run_task` records each resource's access mode, files and
   widenings by name; the field is written only when set, so every other manifest keeps its fields. Amends [ADR
-  0004](0004-content-addressed-targets.md).
-- **Checked at load.** The loader checks a top-level field as a `Resource` first, then as a non-empty mapping of
-  resources (one task's bundle), then as a `DatasetSection`: a `Resource` is a `DatasetSection`, so tested the other
-  way round its rules would go unchecked. A bundle's resources are checked at `<field>.<name>`, their rules at
-  `<field>.<name>.rules`.
+  0004](0004-content-addressed-targets.md). Amended 2026-12-26: and the conversions its reader declares, where it
+  declares any ([ADR 0008](0008-partitions-and-the-library-seam.md)), so each resource shows what its reader changed.
+- **Checked at load** (amended 2026-12-25). A non-empty mapping whose values are all resources is one task's bundle
+  wherever it sits. The loader first checks each value the root yields: a `Resource`, else a `DatasetSection` or a
+  `LoggingSection` (a `Resource` is a `DatasetSection`, so tested the other way round its rules would go unchecked),
+  else a bundle. It then checks every bundle nested below the root's fields and extras, reached through a section's
+  fields and extras, a root model and the values of a mapping, never through a list. A property the root has cached,
+  because its validator read it, is no field: the root yields it, so a flat mapping of resources there is checked as a
+  bundle, and nothing below it is. No value is searched twice, so a section a validator links to the one that holds it
+  loads. Each resource of a bundle is checked at its dotted path, `<field>.<name>` or `<section>.<bundle>.<name>`, its
+  rules at `.rules` below it. A mapping typed `Any` holds no validated resource, so it is no bundle, and a lone
+  resource, dataset or logging section nested in a section is checked where it runs.
 
 ## Consequences
 

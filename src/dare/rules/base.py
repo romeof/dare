@@ -198,7 +198,7 @@ class RuleReport:
 
     def as_dict(self) -> dict[str, Any]:
         """The five keys of every report; with labels, and more than one listed, `partitions` beside them, each
-        label's counts keyed by label (a one-partition report keeps the five keys)."""
+        label's counts keyed by label (a report over one partition, or none, keeps the five keys)."""
         report = {**self._totals.as_dict(), "first_rows": {rule: list(rows) for rule, rows in self._first_rows.items()}}
         if self._partitions is not None and len(self._partitions) > 1:
             report[REPORT_PARTITIONS] = {label: totals.as_dict() for label, totals in self._partitions.items()}

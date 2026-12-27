@@ -5,12 +5,14 @@ Reader sessions, `hold`, `attrs`, `DTYPES` and locations counted within a partit
 
 ## The reader contract
 
-A reader receives an opaque `source` string, its own options, the contract columns and the batch size. It answers two
+A reader receives an opaque `source` string (DARE reads it as a path only where a resource states it relative to its
+upstream target, [Opt-ins](#opt-ins)), its own options, the contract columns and the batch size. It answers two
 questions: which files does the source name (`_find`), and what are its stored units (`_iter_raw`). A source of several
 partitions, entities of variable length each known by a label, derives from `PartitionedReader` and answers `_find`,
 the labels of its partitions (`_partitions`, from metadata only) and one partition's stored units (`_iter_partition`)
 instead: four hooks in all ([`docs/partitions.md`](partitions.md)). A reader that widens a stored integer dtype to the
-contract's, an int32 column read as int64, declares it (`widened`), and the manifest records it. The base class
+contract's, an int32 column read as int64, declares it (`widened`), and so does one that casts a stored dtype in a way
+that can change a value (`converted`, [Opt-ins](#opt-ins)); the manifest records both. The base class
 `Reader` (`src/dare/readers/base.py`) does everything else, in methods a reader cannot override: it sorts the files in
 natural name order and reports a missing source; it converts each unit, validates it against the contract and numbers
 it, so every error carries `source=… batch=k rows=a-b column=c` (with `partition=p` after the source for a
@@ -26,29 +28,100 @@ part files, the HDF5 reader a group of datasets, the ROOT reader the branches of
 A reader opens each file or library handle through `self.hold(key, opener)`, entered by its own `with`: one key names
 one handle and one opener. Outside a session `hold` is `opener()` itself; inside one (`Reader.session`, which `run_task`
 opens around every resource), the first `with` on a key opens the handle and later ones share it, so a session lists the
-source once and opens each file of a streamed or looked-up resource once; a pulled resource, read in a one-pass
-session, reopens a file pulled again after another ([`library.md`](library.md#pulled-partitions)). A held file is
-shared by the session's reads, so a read rewinds it first (`file.seek(0)`). A library that reads ahead on threads of
-its own, as pyarrow's streaming csv and JSON parsers do, may still be reading after its parser closes, and that read
-would move a rewound file's next pass: such a reader gives each pass a view of its own instead
-(`held.get_stream(0, held.size())`, read at its own offsets; `rewound` in the built-in text readers). A file every
-partition reads is held around the per-partition holds, so a one-pass session's sweep never closes it between
-partitions. A held handle's failing close surfaces in one of the three places
-[`docs/partitions.md`](partitions.md#sessions) lists.
+source once and opens each file of a streamed or looked-up resource once, and a task does both once per resource, each
+resource's reader having a session of its own; a pulled resource, read in a one-pass session, reopens a file pulled
+again after another ([`library.md`](library.md#pulled-partitions)). A held file is shared by the session's reads, so a
+read rewinds it first (`file.seek(0)`). A library that reads ahead on threads of its own, as pyarrow's streaming csv and
+JSON parsers do, may still be reading after its parser closes, and that read would move a rewound file's next pass: such
+a reader gives each pass a view of its own instead (`held.get_stream(0, held.size())`, read at its own offsets;
+`rewound` in the built-in text readers). A file every partition reads is held around the per-partition holds, so a
+one-pass session's sweep never closes it between partitions. A held handle's failing close surfaces in one of the three
+places [`docs/partitions.md`](partitions.md#sessions) lists.
 
 A streamed resource's held handle may be opened, read and closed by different threads when the stream prefetches. The
-built-in readers' libraries allow it, each checked opening a file in one thread, reading it in a second and closing it
-in a third; a project reader that serves a `stream` resource under `run_task` holds only handles whose library allows
-another thread, or its task runs at `prefetch_batches: 0`.
+built-in readers' libraries allow it, each tested in `dev/tests/test_resources.py` with a file opened, read and closed
+by three threads, and with a prefetching stream beside a lookup of the same file; a project reader that serves a
+`stream` resource under `run_task` holds only handles whose library allows another thread, or its task runs at
+`prefetch_batches: 0`.
 
 A reader returns its source's attributes from `_attrs`, read inside the `with` of their handle: outside a session a held
 handle closes at that `with`'s exit, so a mapping still reading from it fails. Keys are exactly `str` and values
 exactly `str`, `int`, `float`, `bool` or `None`, so an `np.float64` is refused; `attrs()` returns a read-only copy, and
-a reader without `_attrs` has none. A reader declares the column dtypes it reads in `DTYPES`, every one by default; the
-built-ins declare the fixed-width ones, and `build_reader` refuses a contract column of another dtype.
+a reader without `_attrs` has none. An `attrs` resource may hand a reader an empty contract (`names == ()`), so a reader
+whose source has attributes finds its files without the column names; through an empty contract `batches` and
+`read_partition` refuse to read, with a `ReaderError` at the source. A reader declares the column dtypes it reads in
+`DTYPES`, every one by default; the built-ins declare the fixed-width ones, and `build_reader` refuses a contract
+column of another dtype. A reader of text or date-times converts them with `strings` and `datetime_counts`, which refuse
+what a bare `astype` lets through: a missing value turned into text, a masked entry, or date-times counted in another
+unit ([`library.md`](library.md#string-and-date-time-columns)).
 
 `session`, `hold`, `attrs`, `_begin_partition` and `_located` are reserved: registration refuses a reader that defines
 one, and an instance attribute of that name would hide the method.
+
+## Opt-ins
+
+What follows is off until a project turns it on. Each example is quoted from the tests that run it, which
+`dev/tests/test_guides.py` checks.
+
+**A source relative to its upstream target.** A resource of a task run through `run_task` may state its `source` as a
+path inside its upstream target, so a moved outputs root changes no key through it:
+
+```yaml
+inputs:
+  harvest:
+    reader: orchards
+    source: .  # the upstream target itself; `parts/a` is a path inside it
+    relative_to_upstream: true
+    access: stream
+    columns:
+      - {name: day, dtype: int64, role: time, unit: D}
+      - {name: tree, dtype: int64, role: key}
+      - {name: kilos, dtype: float32, role: value, unit: kg}
+```
+
+A reader implements nothing for it: it gets the path absolute and normalized, as
+[`library.md`](library.md#a-source-relative-to-its-upstream-target) says. A format whose source is no path cannot be
+read this way.
+
+**A source that lists no partition.** An empty listing is the error "no partition to read", unless the reader's class
+accepts one; the source then reads as empty:
+
+```python
+@register_reader
+class SparseReader(BasinsReader):
+    """The sample's reader over an archive that may hold no basin yet."""
+
+    name = "basins-sparse"
+    ACCEPTS_EMPTY_LISTING = True
+```
+
+`BasinsReader` (`dev/tests/basins.py`) reads one file that holds its partitions, so the file is there when no partition
+is. A reader of one file per partition would find no file, which stays an error.
+[`partitions.md`](partitions.md#the-listing) states what such a source leaves unchecked.
+
+**A cast that can change a value.** A reader that makes one names the columns, and the manifest lists them as
+`converted`:
+
+```python
+@register_reader
+class DoublesReader(BasinsReader):
+    """The sample's reader over an archive that stores each float32 column of the contract as float64."""
+
+    name = "basins-doubles"
+
+    def converted(self) -> frozenset[str]:
+        return frozenset(column.name for column in self.columns if column.dtype is Dtype.FLOAT32)
+
+    def _iter_partition(self, label: Partition) -> Generator[dict[str, NDArray[Any]], None, None]:
+        for arrays in super()._iter_partition(label):
+            yield arrays | {name: arrays[name].astype(np.float32) for name in self.converted()}
+```
+
+The declaration is owed for float64 to float32, an int64 to a float and stored text to a number. None is owed where no
+value can change: an integer widening, which `widened` declares, float32 to float64, and `strings` and
+`datetime_counts`, which keep every value or refuse; nor for a text format, which stores no dtype. Neither a constructor
+nor a declaration opens the source, which need not exist when a configuration is checked: a reader answers from its
+class, its options and the contract.
 
 ## Walkthrough
 

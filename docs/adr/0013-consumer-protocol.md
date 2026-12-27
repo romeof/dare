@@ -1,6 +1,6 @@
 # ADR 0013: what a consumer is told, and pulled partitions
 
-Status: accepted
+Status: accepted, amended by ADR 0015
 
 ## Context
 
@@ -40,18 +40,32 @@ own, or handed to worker processes, had to stream every one in listing order.
 - **A one-pass session for a pulled resource.** A retaining session would hold every pulled file until the run ends,
   against the open-file limit a lookup accepts; a one-pass session keeps one partition's files open at a time however
   many the consumer pulls, at the cost of reopening a file pulled again after another. Amends [ADR
-  0010](0010-reader-sessions.md), whose session rule tied one pass to a resource read once.
+  0010](0010-reader-sessions.md), whose session rule tied one pass to a resource read once. The pulled mode's claims are
+  tested in `dev/tests/test_resources.py` (added 2026-12-25):
+  - `test_a_pulled_resource_keeps_one_partitions_files_open_at_a_time`: a file closes before the next one opens;
+  - `test_a_file_pulled_again_after_another_is_reopened`: two pulls in a row share one open, a pull after another
+    partition's opens the file again, and each gives the whole partition;
+  - `test_a_worker_thread_reads_through_its_own_reader`: a worker's reader opens and closes a handle of its own beside
+    the consumer's;
+  - `test_a_pulled_driver_under_each_upstream_form`: a task pulling another's target links to it by its files, by the
+    target or by a mapping, and publishes the same data with `rows_in` 0;
+  - `test_a_second_random_resource_is_refused`: one resource drives a bundle, so a second `random` one is refused at its
+    `access`.
 - **Other threads and processes.** `Resources` serves the consumer's thread only, since a reader in a session serves
   one read at a time. A worker thread or process builds its own reader from the resource's section (`build_reader`)
   and calls `read_partition(label)`, which keeps nothing between calls outside a session. The driving process alone
   owns the staging directory and writes the manifest; a worker returns arrays, or writes files under the directory the
-  consumer was given, closed before `finish` returns.
+  consumer was given, closed before `finish` returns. Amended 2026-12-26: `Resources.section(name)` returns that
+  section, whatever the access mode; for a `source` relative to its upstream target ([ADR
+  0015](0015-project-task-keys.md)) it is a copy that holds the absolute path, and `build_reader` refuses the configured
+  one.
 - **The working directory.** While the outputs root or a source is relative, no consumer call changes the working
   directory, even for a moment; whatever the paths, none returns with it inside the staging directory. DARE reads a
   relative root and relative sources against the working directory throughout the run: at the call, in every stream
   read (in the producer thread while the consumer's calls run, when the stream prefetches), in every `Resources` read,
   and after `finish`, through the manifest, the publication and the cleanup; and Windows neither renames nor removes a
-  directory a process works in.
+  directory a process works in. Amended 2026-12-26: a `source` relative to its upstream target starts at that target,
+  and the call binds it to the target's absolute path, so a later change of directory does not move it.
 
 ## Consequences
 

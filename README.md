@@ -98,10 +98,11 @@ report and a manifest.
 
   A skipped task's line shows the reused output's recorded time and current path.
 
-- **Tests:** `uv run pytest -q` runs 771 tests (counted for this version) in about 90 s on Linux x86-64 under
-  Python 3.13. The earlier time, about 40 s, and the 100 % line coverage of the package on Windows (the Win32 process
-  check runs only there) were measured on the machine of [Performance](#performance) before this version's tests were
-  added; what each test module proves is in [`docs/testing.md`](docs/testing.md).
+- **Tests:** `uv run pytest -q` runs 979 tests (counted for this version); 937 of them took about 35 s on Linux x86-64
+  under Python 3.13, from a checkout on a local disk. The earlier time, about 40 s, and the 100 % line coverage of the
+  package on Windows (the Win32 process check runs only there) were measured on the machine of
+  [Performance](#performance) before this version's tests were added; what each test module proves is in
+  [`docs/testing.md`](docs/testing.md).
 - **A new format:** [`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a complete reader, its
   registration and its test.
 - **A new rule family:** [`docs/adding-a-rule-family.md`](docs/adding-a-rule-family.md) walks through the sample's
@@ -215,7 +216,7 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 | Decision | Why | Trade-off |
 |---|---|---|
 | Common representation: a batch of 1-D NumPy columns ([ADR 0001](docs/adr/0001-common-representation.md)) | Every library can produce it, and every rule vectorizes on it directly. | NumPy has no native nulls: only float columns are nullable (NaN). DARE's own tasks store fixed-width columns only, and variable-width strings flow through a project's tasks. |
-| Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first, unless its reader declares an integer widening. |
+| Data contract declared in configuration, checked at the boundary ([ADR 0002](docs/adr/0002-data-contract.md)) | A wrong dtype, a missing column or a forbidden NaN fails where it enters, with a located message, never inside a rule. | One NaN scan per non-nullable float column; a dataset whose dtypes vary between files must be converted first, unless its reader declares an integer widening or a conversion. |
 | One reader contract, readers registered by name ([ADR 0003](docs/adr/0003-reader-contract-and-registry.md)) | A new format needs no change to the workflow, the contract or the rules; the core never branches on a format. | The configuration names its reader explicitly instead of guessing from a file suffix. |
 | Luigi DAG with content-addressed targets ([ADR 0004](docs/adr/0004-content-addressed-targets.md)) | An identical rerun computes nothing, a changed rule reruns only Preprocessing, and a change of an input's path, size or modification time never reuses a stale output. | Old outputs accumulate until removed; moving the checkout or touching the input recomputes, even with unchanged bytes. |
 | Measured streaming ([ADR 0005](docs/adr/0005-measured-streaming.md)) | Fixed-size batches and part files of bounded size keep memory flat for inputs larger than RAM; the producer thread and memory maps are used only where measured to help. | A per-batch overhead; small text-parser blocks cost some speed on large text files. |
@@ -223,11 +224,11 @@ The module map and the enforced boundaries are in [`docs/architecture.md`](docs/
 | Orchestration apart from processing ([`docs/architecture.md`](docs/architecture.md)) | The logic is tested without Luigi. | One more layer between the tasks and their logic; replacing Luigi changes `tasks.py`, which holds the runner. |
 | Partitions, and DARE as a library ([ADR 0008](docs/adr/0008-partitions-and-the-library-seam.md)) | A source of many entities streams partition by partition, no batch spanning two, and any process re-reads a partition on demand; a project's own task gets the contract, the keys, the manifest and the atomic publication through one call, over one dataset or over named resources read in five access modes. | A partition is re-read whole, and many short partitions mean many small row groups and part files; an earlier version of DARE refuses the manifests this one writes. |
 | Named resources and `run_task` ([ADR 0009](docs/adr/0009-resources-and-run-task.md)) | A task reads several sources under one key and one manifest: its stream, cleaned by registered rules, and the others by lookup, as a table or as attributes. | One streamed resource per task; a lookup keeps its files open until the run ends. |
-| Reader sessions ([ADR 0010](docs/adr/0010-reader-sessions.md)) | A task lists each source once and opens each file once; the text readers give each pass a view of their held file, where a shared rewind failed up to 4 of 600 measured runs. | A reader in a session serves one read at a time; a compressed text file opens one stream per pass. |
+| Reader sessions ([ADR 0010](docs/adr/0010-reader-sessions.md)) | A task lists a source and opens each of its files once per resource reading it, a pulled file again when pulled after another; the text readers give each pass a view of their held file, where a shared rewind failed up to 4 of 600 measured runs. | A reader in a session serves one read at a time; a compressed text file opens one stream per pass. |
 | String and date-time columns on a project's path ([ADR 0011](docs/adr/0011-string-and-date-time-columns.md)) | Variable-width strings and int64 date-times reach a project's task with their dtypes checked. | No string reaches DARE's intermediate or a built-in reader. |
 | Registered rule families ([ADR 0012](docs/adr/0012-registered-rule-families.md)) | A project's family is one class and one registration, checked at load and applied beside DARE's, dropping rows or failing the run at the first. | A family keeps its own state correct across batches and partitions. |
 | What a consumer is told, and pulled partitions ([ADR 0013](docs/adr/0013-consumer-protocol.md)) | A consumer writes per partition, empty ones included, cleans up on a failure, or pulls the partitions in its own order and hands them to workers. | `abort` only for a failure before `finish` returns; a pulled task records `rows_in` 0; three method names are reserved. |
-| A project's task graph ([ADR 0014](docs/adr/0014-project-task-graph.md)) | Every task not downstream of a failure runs, and no caller that regains control misses a failure. | The tasks run one at a time, in one process; a moved outputs root rebuilds every task that reads a target. |
+| A project's task graph ([ADR 0014](docs/adr/0014-project-task-graph.md)) | Every task not downstream of a failure runs, and no caller that regains control misses a failure. | The tasks run one at a time, in one process; a moved outputs root rebuilds every task that reads a target by path, and every task downstream of it. |
 | A project task's keys ([ADR 0015](docs/adr/0015-project-task-keys.md)) | A task over several upstream targets follows each one's key; a target is named before its task runs, and renewed on demand. | A rebuild that fails leaves no target; a rebuilt target's readers keep their keys. |
 | The manifest's `built`, provenance and `output` ([ADR 0016](docs/adr/0016-manifest-provenance.md)) | A caller sees whether a call built its target; a target records the project's commit and package versions; the manifest names where the target is now. | The project's git state is read after the stream, and an outputs root inside its repository must be ignored by it. |
 | A project's entry point and log formats ([ADR 0017](docs/adr/0017-entry-points-and-log-formats.md)) | A project's command line loads its root, logs and fails as `pipeline.py` does, in a format it may register. | One format registry per process. |
@@ -284,7 +285,7 @@ seven example files, their readers and why these formats were chosen: [`docs/for
   `part-10`).
 - **Memory maps:** an option for Arrow IPC and NPY, off by default, since mapped pages grow peak memory with the file.
 - **Partitions:** a partition is re-read whole, never a row range; outside a session each re-read lists the source
-  again, while a task run through `run_task` lists each source once.
+  again, while a task run through `run_task` lists each source once per resource.
 - **Pulled tasks:** a pulled task records `rows_in` 0, since nothing is streamed to it; a pulled file is reopened
   when pulled again after another, and `Resources` serves the consumer's thread only.
 - **Parallelism:** a task processes its partitions one after another, in one process; a pulled task's consumer hands

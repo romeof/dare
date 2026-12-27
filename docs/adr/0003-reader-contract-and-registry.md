@@ -1,6 +1,6 @@
 # ADR 0003: one reader contract, readers registered by name
 
-Status: accepted, amended by ADR 0008 and ADR 0010
+Status: accepted, amended by ADR 0008, ADR 0010 and ADR 0015
 
 ## Context
 
@@ -23,7 +23,9 @@ error lists every built-in name from that table, loaded or not; a plugin registe
 registration under a built-in's name from any other module is refused, loaded or not. The configuration names its reader
 explicitly (`dataset.reader`); `build_reader` is the one place a configured reader is made, while DARE's reader of its
 own targets is built by `src/dare/storage.py`. `SingleFileReader` is an opt-in base for one-file formats; the NPY reader
-reads a directory of files.
+reads a directory of files. Amended 2026-12-26: `source` stays opaque to DARE, save one a resource states relative to
+its upstream target ([ADR 0015](0015-project-task-keys.md)): DARE reads that one as a path, checks it and hands the
+reader the absolute one, so a format whose source is no path cannot use it.
 
 ## Consequences
 

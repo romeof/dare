@@ -1,12 +1,13 @@
 """The reader contract: the abstract base every format implements, and the checks readers share at open.
 
-A reader turns an opaque `source` string into validated batches. A source is a sequence of partitions, each known by a
-label unique within it; a source without partitions is the one-partition case, read by the same code. The core never
-looks inside the source: `resolve` asks the reader which files it reads (for keys and provenance), `partitions` lists
-the labels, `attrs` reads its attributes, and `batches` and `read_partition` drive the reader's raw units through the
-conversion and the data contract, so no reader can skip validation. Inside a reader's `session` the source is listed
-once and every file the reader opens through `hold` is shared by the session's reads: opened once while the session
-retains its handles, else reopened only when read again after another file.
+A reader turns a `source` string into validated batches. The string is opaque to the core, save the path a resource
+states relative to its upstream target, which reaches the reader absolute. A source is a sequence of partitions, each
+known by a label unique within it; a flat source, whose one partition has no name, is read by the same code. The core
+never looks inside the source: `resolve` asks the reader which files it reads (for keys and provenance), `partitions`
+lists the labels, `attrs` reads its attributes, and `batches` and `read_partition` drive the reader's raw units through
+the conversion and the data contract, so no reader can skip validation. Inside a reader's `session` the source is
+listed once and every file the reader opens through `hold` is shared by the session's reads: opened once while the
+session retains its handles, else reopened only when read again after another file.
 """
 
 import logging
@@ -60,14 +61,18 @@ class Reader(ABC):
     reads, so a pass over it starts by rewinding it. A reader that reads its files one after another calls
     `_begin_file(path)` before opening each, so an error names that file (the Parquet reader does, for a part
     directory). A `PartitionedReader` subclass implements `_partitions` and `_iter_partition` instead of `_iter_raw`,
-    and `_iter_partition` takes over the duties stated here for `_iter_raw`. A reader that widens a column's stored
-    integer dtype to the contract's declares it (`widened`); one whose source has attributes returns them from `_attrs`.
+    and `_iter_partition` takes over the duties stated here for `_iter_raw`. A class whose source may list no partition
+    accepts that with `ACCEPTS_EMPTY_LISTING = True`, a fact of the class, so no option and no instance decides it; for
+    every other class an empty listing is an error. A reader that widens a column's stored integer dtype to the
+    contract's declares it (`widened`), and so does one that casts a column in a way that can change a value
+    (`converted`); one whose source has attributes returns them from `_attrs`.
     """
 
     name: ClassVar[str]
     Options: ClassVar[type[Frozen]] = NoOptions
     LIBRARY_ERRORS: ClassVar[tuple[type[Exception], ...]] = ()
     DTYPES: ClassVar[frozenset[Dtype]] = frozenset(Dtype)
+    ACCEPTS_EMPTY_LISTING: ClassVar[bool] = False
 
     def __init__(self, source: str, options: Frozen, columns: tuple[Column, ...], batch_rows: int) -> None:
         self.source = source
@@ -189,21 +194,29 @@ class Reader(ABC):
 
     def widened(self) -> frozenset[str]:
         """The contract columns whose stored integer dtype this reader widens to the contract's; declared, so the
-        target's manifest records them, never silent. None by default."""
+        target's manifest records them, never silent. None by default. Answered without opening the source."""
+        return frozenset()
+
+    def converted(self) -> frozenset[str]:
+        """The contract columns this reader casts from another stored dtype in a way that can change a value, float64 to
+        float32, say; declared, so the target's manifest records them, never silent. None by default. Answered, as
+        `widened` is, from the class, the options and the contract, never by opening the source, which need not exist
+        when a configuration is checked."""
         return frozenset()
 
     @final
     def _listed(self) -> tuple[Partition, ...]:
-        """The labels `_partitions` gives, in its order, listed once per session (cached there). No label, a label that
-        is not a string, or a label listed twice is a `ReaderError` at the configured source, batch 0, row 0, as is an
-        `OSError` or a library error raised while listing."""
+        """The labels `_partitions` gives, in its order, listed once per session (cached there). No label, unless the
+        class accepts an empty listing (`ACCEPTS_EMPTY_LISTING`), a label that is not a string, or a label listed twice
+        is a `ReaderError` at the configured source, batch 0, row 0, as is an `OSError` or a library error raised while
+        listing."""
         session = self._session
         if session is not None and session.listed is not None:
             return session.listed
         location = Location(self.source, 0, 0)
         with self._located(location, "cannot list the partitions"):
             labels = tuple(self._partitions())
-        if not labels:
+        if not labels and type(self).ACCEPTS_EMPTY_LISTING is not True:  # the class alone: no property, no instance
             raise ReaderError(location, "no partition to read")
         seen: set[Partition] = set()
         for label in labels:
@@ -232,10 +245,15 @@ class Reader(ABC):
         recorded for the unit when `label` is None; the location names the unit being read and counts batches and rows
         from each partition's start (`_begin_partition`), advanced after each batch.
 
-        Inside a session a read started while another read of the reader is suspended is refused first, as a
-        `ValueError`, leaving the suspended read untouched: the two would share the held handles' positions. Closing
-        this generator closes `raw`; a failure of that close is raised, or attached to the exception propagating here,
-        never replacing it."""
+        A contract without columns, an `attrs` resource's, has no row to read: refused before anything else, as a
+        `ReaderError` at the configured source, batch 0, row 0. Inside a session a read started while another read of
+        the reader is suspended is refused next, as a `ValueError`, leaving the suspended read untouched: the two would
+        share the held handles' positions. Closing this generator closes `raw`; a failure of that close is raised, or
+        attached to the exception propagating here, never replacing it."""
+        if not self.columns:
+            raise ReaderError(
+                Location(self.source, 0, 0), "no column to read: a contract without columns serves the attributes only"
+            )
         session = self._session
         if session is not None:
             session.start_read()

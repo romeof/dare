@@ -4,19 +4,24 @@ parameter that carries a section."""
 import math
 import os
 import shutil
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
+from typing import Annotated
 
 import luigi
 import numpy as np
 import numpy.lib.format
 import pytest
 from helpers import LoadExample, ReadAll, one_second_later, task_keys
+from pydantic import Strict
 
 import pipeline
 from dare.errors import ReaderError
+from dare.inputs import AccessMode, Resource
 from dare.keys import preprocessing_key
 from dare.provenance import read_manifest
-from dare.schema import DatasetSection, PreprocessingSection, RangeRule, Workflow
+from dare.schema import Column, DatasetSection, Dtype, Frozen, PreprocessingSection, RangeRule, Role, Workflow
 from dare.storage import open_intermediate
 from dare.tasks import Preprocessing, Reading, SectionParameter, root_task
 
@@ -180,6 +185,42 @@ def test_section_parameter_round_trips_infinite_and_exact_int_bounds() -> None:
     assert parsed.range[0].max == math.inf
     assert parsed.range[1].min == 2**53 + 1
     assert isinstance(parsed.range[1].min, int)
+
+
+class Survey(Resource):
+    """A resource whose own settings are strictly typed, each a string, a number or a list in JSON."""
+
+    day: Annotated[date, Strict()]
+    at: Annotated[datetime, Strict()]
+    hour: Annotated[time, Strict()]
+    step: Annotated[timedelta, Strict()]
+    bounds: Annotated[tuple[int, ...], Strict()]
+    tags: Annotated[frozenset[str], Strict()]
+    digest: Annotated[bytes, Strict()]
+    level: Annotated[Decimal, Strict()]
+
+
+class Surveyed(Frozen):
+    survey: Survey
+
+
+def test_section_parameter_round_trips_a_resource_with_strict_settings() -> None:
+    survey = Survey(
+        reader="npy",
+        source="up1/survey",
+        columns=(Column(name="day", dtype=Dtype.INT64, role=Role.TIME),),
+        access=AccessMode.LOOKUP,
+        day=date(2026, 1, 2),
+        at=datetime(2026, 1, 2, 3, 4, tzinfo=UTC),
+        hour=time(3, 4),
+        step=timedelta(minutes=5),
+        bounds=(1, 2),
+        tags=frozenset({"coast"}),
+        digest=b"ab",
+        level=Decimal("1.50"),
+    )
+    parameter = SectionParameter(model=Surveyed)
+    assert parameter.parse(parameter.serialize(Surveyed(survey=survey))) == Surveyed(survey=survey)
 
 
 def test_equality_agrees_with_the_hash() -> None:

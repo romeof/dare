@@ -22,7 +22,8 @@ this task refuses in [ADR 0011](../adr/0011-string-and-date-time-columns.md).
   absolute path, size and sha256; the output's absolute path when built (a skipped task's summary line names where its
   target is now); the git commit (null in a repository without a commit) and dirty flag of the code, or null outside a
   repository (the git commands are bounded at 60 s); Python, DARE and dependency versions, rows in and out, start and
-  end times and wall time; the partitions, every label in stream order, and the columns the reader declares widened.
+  end times and wall time; the partitions, every label in stream order; the columns the reader declares widened and,
+  when it declares any, those it declares converted.
 
 The key hashes the `dataset` and `reading` sections and every resolved input file's absolute path, size and
 modification time (`src/dare/keys.py`).
@@ -49,9 +50,9 @@ Code: `src/dare/stages.py` (`run_reading`), wired as a Luigi task in `src/dare/t
 - The source must name at least one file; otherwise the run stops before any task with a located error.
 - A partitioned source (a `PartitionedReader`, [`docs/partitions.md`](../partitions.md)) is read partition by
   partition, in natural label order; a batch never spans two partitions, so the last batch, and row group, of each
-  partition is shorter. An empty listing, a label that is not a string or a label listed twice is a located
-  `ReaderError` before any row. A located error in a partitioned source names the partition after the source
-  (`partition=<label>`), its batch and rows counted from the start of that partition.
+  partition is shorter. An empty listing, unless the reader's class accepts one, a label that is not a string or a label
+  listed twice is a located `ReaderError` before any row. A located error in a partitioned source names the partition
+  after the source (`partition=<label>`), its batch and rows counted from the start of that partition.
 - The inputs must not change while the task runs: a file added or removed, or a size or modification time that differs
   from the key's fingerprint after the stream, fails the task with a located error naming the file (Logic, step 4).
 - Every contract column must be present (`require_columns`), with the declared dtype in native (little-endian) byte
@@ -87,7 +88,9 @@ Code: `src/dare/stages.py` (`run_reading`), wired as a Luigi task in `src/dare/t
 - File suffixes (`.parquet`, `.npy`) match case-sensitively on both platforms: `part-c.PARQUET` or `humidity.NPY` is
   not read.
 - A zero-row input writes one part file with the schema and no rows. A 0-byte or blank (whitespace-only) JSON Lines
-  file and a header-only CSV are zero-row inputs; a 0-byte CSV fails as a library error (no header).
+  file and a header-only CSV are zero-row inputs; a 0-byte CSV fails as a library error (no header). A source that lists
+  no partition, under a reader that accepts it, writes the same one part file, and the manifest records `partitions`
+  `[]`.
 - Library failures (a truncated, corrupt or foreign file, unparseable text) are raised as `ReaderError` naming the
   source (the part file, for a Parquet part directory), the partition of a partitioned source, and the batch and rows,
   counted in the reader's units within that partition, with the library's exception as the cause.

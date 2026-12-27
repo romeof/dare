@@ -3,13 +3,14 @@
 It records what produced the output: the task, its key and upstream key, the target's absolute path, its configuration
 sections and their hashes, its inputs with their sha256, the code (git commit and dirty flag of the repository holding
 the running package, the commit null before the first one; or null), the Python, package and dependency versions, the
-row counts, the timings, the labels of the output's partitions and the columns its reader declared widened, and, for a
-task over resources, each resource's access mode, files and widenings, the keys of the upstream targets its resources
-are read from, by resource, and the state of the project's own code and the versions of the packages it names. The
-fields added since the first manifest have defaults, so a manifest written before them loads as one flat partition
-with no widening, resource, named upstream or project; `resources`, `upstream_keys` and `project` are written only when
-set, so every other manifest keeps its fields. `built`, whether the call returning the manifest built the target, is
-never written.
+row counts, the timings, the labels of the output's partitions, the columns its reader declared widened and those it
+declared converted, and, for a task over resources, each resource's access mode, files, widenings and conversions, the
+keys of the upstream targets its resources are read from, by resource, the state of the project's own code and the
+versions of the packages it names, and the task of each upstream target, by the resource read from it. The fields
+added since the first manifest have defaults, so a manifest written before them loads as one flat partition with no
+widening, resource, named upstream, project, upstream task or conversion; `resources`, `upstream_keys`, `project`,
+`upstream_tasks` and `converted` are written only when set, so every other manifest keeps its fields. `built`, whether
+the call returning the manifest built the target, is never written.
 """
 
 import hashlib
@@ -73,6 +74,9 @@ class Manifest:
     # Whether this call built the target: kept out of equality, so a target built and the same target reused compare
     # equal, and never written (`write_manifest`), so a target read back says reused.
     built: bool = field(default=False, compare=False)
+    # Added after `built`, so no field moves: the positional constructor and `astuple` keep their order.
+    upstream_tasks: dict[str, str] = field(default_factory=dict)
+    converted: list[str] = field(default_factory=list)
 
 
 class Started(NamedTuple):
@@ -110,12 +114,15 @@ def build_manifest(
     resources: Mapping[str, Mapping[str, Any]] | None = None,
     upstream_keys: Mapping[str, str] | None = None,
     project: Project | None = None,
+    upstream_tasks: Mapping[str, str] | None = None,
+    converted: Sequence[str] = (),
 ) -> Manifest:
     """The manifest of a task built in this call, `built` set, whose work began at `started` and ends now, over the
-    partitions `partitions`, its reader declaring the columns `widened` widened, `output` recorded resolved;
-    `resources` describes each resource of a task over resources by name, `upstream_keys` names the key of each
-    upstream target by the resource read from it, and `project` gives the project's code, whose repository state is
-    read now, as DARE's own is, and the versions of the packages it names."""
+    partitions `partitions`, its reader declaring the columns `widened` widened and the columns `converted` converted,
+    `output` recorded resolved; `resources` describes each resource of a task over resources by name, `upstream_keys`
+    names the key of each upstream target by the resource read from it, `project` gives the project's code, whose
+    repository state is read now, as DARE's own is, and the versions of the packages it names, and `upstream_tasks`
+    names the task of each upstream target by the resource read from it."""
     state: dict[str, Any] = {}
     if project is not None and project.code is not None:
         state[PROJECT_GIT] = git_state(project.code)
@@ -143,6 +150,8 @@ def build_manifest(
         upstream_keys=dict(upstream_keys or {}),
         project=state,
         built=True,
+        upstream_tasks=dict(upstream_tasks or {}),
+        converted=list(converted),
     )
 
 

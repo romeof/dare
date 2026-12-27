@@ -19,7 +19,7 @@ Clean Reading's output with configurable rules (missing values, ranges, ordering
   rule that dropped or filled a row, its first ten global input row indices. This task's report lists no partitions,
   whatever its input's.
 - `manifest.json`: as for Reading, with the `preprocessing` section and Reading's key as upstream key; its partitions
-  are its input's, and it declares no widening.
+  are its input's, and it declares no widening and no conversion.
 
 The key hashes Reading's key and the `preprocessing` section, so a changed rule reruns Preprocessing only.
 
@@ -58,10 +58,11 @@ Code: `src/dare/stages.py` (`run_preprocessing`), wired as a Luigi task in `src/
 - The input is Reading's output for the same dataset and reading sections.
 - A partitioned input keeps its partitions: each is cleaned in stream order and written with its label, one emptied
   by the rules included. The rules apply across partitions as across batches: the keyed ordering rule's maximum per
-  key is not reset at a partition boundary; the keyless rule's restarts at each.
-- An index that does not match its manifest (its shape, its labels or its total rows), or a manifest of several
-  partitions without an index, is a located `TargetError`; a partition boundary inside a row group is a
-  `ContractError` naming the part.
+  key is not reset at a partition boundary; the keyless rule's restarts at each. An input of no partition gives an
+  output of none.
+- An index that does not match its manifest (its shape, its labels or its total rows), a manifest of several partitions
+  without an index, or one that records rows but no partition, is a located `TargetError`; a partition boundary inside a
+  row group is a `ContractError` naming the part.
 - A manifest that is not DARE's JSON (unparseable, not an object, or with missing or unknown keys) is a located
   `TargetError` naming the file: the input's fails this task; a skipped target's is the run summary's one error line.
 - Refused at startup, each as a located configuration error:

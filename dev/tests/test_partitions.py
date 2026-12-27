@@ -1,7 +1,9 @@
-"""Partitions: the listing and its refusals, natural order, re-reads on demand in this process and in a spawned one,
-re-batching at label changes, the index of dare's own targets and every refusal of dare's target reader, the upstream
-link of a project key, declared widenings, and manifests written before partitions existed."""
+"""Partitions: the listing, its refusals and the class that accepts an empty one, natural order, re-reads on demand in
+this process and in a spawned one, re-batching at label changes, the index of dare's own targets and every refusal of
+dare's target reader, the upstream link of a project key, declared widenings and conversions, and manifests written
+before partitions existed."""
 
+import importlib
 import json
 import multiprocessing
 import re
@@ -11,6 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from basins import BasinsReader, write_archive
 from helpers import LoadExample, Register, assert_same_arrays
 from numpy.typing import NDArray
 from stations import (
@@ -32,8 +35,9 @@ from dare.constants import FLAT_PARTITION, INDEX_FILE, MANIFEST_FILE, REPORT_FIL
 from dare.contract import Batch
 from dare.errors import ConfigError, ContractError, Location, ReaderError, TargetError
 from dare.provenance import read_manifest
-from dare.readers import Reader, build_reader, register_reader
+from dare.readers import REGISTRY, Reader, build_reader, register_reader
 from dare.readers.base import NoOptions, PartitionedReader, SingleFileReader
+from dare.readers.registry import BUILTIN_MODULES
 from dare.schema import DatasetSection, MissingAction, MissingRule, OutputsSection, PreprocessingSection, StreamSection
 from dare.stages import run_preprocessing, run_reading
 from dare.storage import DATA_DIR, PartitionIndex, open_intermediate
@@ -84,14 +88,19 @@ def source_partition(source: Path, label: str) -> dict[str, NDArray[Any]]:
 def build_targets(tmp_path: Path, lengths: dict[str, int], drop_missing: bool = False) -> tuple[Path, Path, Path]:
     """A stations source of `lengths`, its Reading target and the Preprocessing target over it."""
     source = write_source(tmp_path / "source", lengths)
-    data, reading = dataset(source), StreamSection(batch_rows=BATCH_ROWS, prefetch_batches=0)
+    rules = (MissingRule(column="level", action=MissingAction.DROP),) if drop_missing else ()
+    return source, *build_over(dataset(source), tmp_path, rules)
+
+
+def build_over(data: DatasetSection, tmp_path: Path, missing: tuple[MissingRule, ...] = ()) -> tuple[Path, Path]:
+    """The Reading target of `data` and the Preprocessing target over it."""
+    reading = StreamSection(batch_rows=BATCH_ROWS, prefetch_batches=0)
     reading_dir = tmp_path / "reading"
     run_reading(data, reading, reading_dir, keys.input_fingerprint(data, reading))
-    rules = (MissingRule(column="level", action=MissingAction.DROP),) if drop_missing else ()
-    section = PreprocessingSection(batch_rows=BATCH_ROWS, prefetch_batches=0, missing=rules)
+    section = PreprocessingSection(batch_rows=BATCH_ROWS, prefetch_batches=0, missing=missing)
     preprocessing_dir = tmp_path / "preprocessing"
     run_preprocessing(reading_dir, COLUMNS, section, preprocessing_dir)
-    return source, reading_dir, preprocessing_dir
+    return reading_dir, preprocessing_dir
 
 
 def index_entries(target: Path) -> list[dict[str, Any]]:
@@ -161,6 +170,32 @@ def test_a_bad_listing_is_a_located_reader_error(listing: Callable[[], Any], mes
 
 
 @pytest.mark.parametrize(
+    "declare",
+    [
+        lambda reader: setattr(type(reader), "ACCEPTS_EMPTY_LISTING", property(lambda self: True)),
+        lambda reader: setattr(reader, "ACCEPTS_EMPTY_LISTING", True),
+    ],
+    ids=["property", "instance"],
+)
+def test_only_the_class_accepts_an_empty_listing(declare: Callable[[Reader], None]) -> None:
+    """A property could read an option and an instance be set from one, so neither counts: no configuration accepts an
+    empty listing."""
+    reader = listing_reader(lambda: ())
+    declare(reader)
+    with pytest.raises(ReaderError) as caught:
+        reader.partitions()
+    assert caught.value.message == "no partition to read"
+    type(reader).ACCEPTS_EMPTY_LISTING = True
+    assert reader.partitions() == ()
+
+
+def test_no_builtin_accepts_an_empty_listing() -> None:
+    for name, module in BUILTIN_MODULES.items():
+        importlib.import_module(module)
+        assert REGISTRY[name].ACCEPTS_EMPTY_LISTING is False, name
+
+
+@pytest.mark.parametrize(
     ("method", "named"),
     [
         ("_iter_raw", "PartitionedReader._iter_raw"),
@@ -220,6 +255,20 @@ def test_a_widening_of_no_int_column_is_refused(tmp_path: Path, register: Regist
         str(caught.value)
         == f"dataset.columns: the reader declares {name!r} widened, which is no int column of the contract"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "refusal"),
+    [("absent", "converted, which is no column of the contract"), ("count", "both widened and converted")],
+)
+def test_a_conversion_the_contract_cannot_hold_is_refused(
+    tmp_path: Path, register: Register, name: str, refusal: str
+) -> None:
+    """The sample's reader already declares `count` widened."""
+    register(type("Converting", (StationsReader,), {"name": "converting", "converted": lambda self: frozenset({name})}))
+    with pytest.raises(ConfigError) as caught:
+        build_reader(DatasetSection(reader="converting", source=str(tmp_path), columns=COLUMNS), BATCH_ROWS)
+    assert str(caught.value) == f"dataset.columns: the reader declares {name!r} {refusal}"
 
 
 def test_the_stream_reads_the_partitions_in_natural_order(tmp_path: Path) -> None:
@@ -346,6 +395,35 @@ def test_one_partition_writes_no_index(tmp_path: Path) -> None:
         reader = open_intermediate(target, COLUMNS, BATCH_ROWS)
         assert reader.partitions() == ("only",)
         assert {batch.partition for batch in reader.batches()} == {"only"}
+
+
+def test_dares_tasks_carry_an_empty_listing(tmp_path: Path, register: Register) -> None:
+    """A source that lists no partition gives a Reading target of none, and that one a Preprocessing target of none,
+    each read back by dare's target reader as no label and no row."""
+    register(type("Sparse", (BasinsReader,), {"name": "sparse", "ACCEPTS_EMPTY_LISTING": True}))
+    source = write_archive(tmp_path / "source.npz", {}, operator="synthetic")
+    for target in build_over(DatasetSection(reader="sparse", source=str(source), columns=COLUMNS), tmp_path):
+        manifest = read_manifest(target)
+        assert (manifest.partitions, manifest.rows_in, manifest.rows_out) == ([], 0, 0)
+        assert not (target / INDEX_FILE).exists()
+        reader = open_intermediate(target, COLUMNS, BATCH_ROWS)
+        assert reader.partitions() == ()
+        assert list(reader.batches()) == []
+
+
+def test_a_manifest_that_lost_its_partitions_is_refused(tmp_path: Path) -> None:
+    """A manifest recording rows but no label, beside no index; one that records its label, and a target without a
+    manifest, read as before."""
+    _, reading_dir, _ = build_targets(tmp_path, {"only": 7})
+    manifest = reading_dir / MANIFEST_FILE
+    reader = open_intermediate(reading_dir, COLUMNS, BATCH_ROWS)
+    assert reader.partitions() == ("only",)
+    rewrite(manifest, lambda data: data.update(partitions=[]))
+    with pytest.raises(TargetError) as caught:
+        reader.partitions()
+    assert str(caught.value) == f"{manifest}: no partition but 7 rows"
+    manifest.unlink()
+    assert reader.partitions() == (FLAT_PARTITION,)
 
 
 def test_a_manifest_written_before_partitions_existed(tmp_path: Path) -> None:

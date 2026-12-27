@@ -69,13 +69,17 @@ def bundle_key(
     stream: StreamSection,
     link: tuple[InputStat, ...] | str | Links,
     sections: Mapping[str, Frozen],
+    relative_to: Mapping[str, str] | None = None,
 ) -> str:
     """The key of a project task's output run through `stages.run_task`: every resource's section by name (its access
     mode and rules included), the stream section, the link (the fingerprint of every resource's files; the one upstream
     target's key; or, over several upstream targets, `Links`: each named upstream's key and the fingerprint of the
     other resources' files) and the project's sections by name; the order a bundle or its upstreams are written in
-    changes nothing."""
-    return _key(_section_hashes(inputs), stream.content_hash, _link_part(link), _section_hashes(sections))
+    changes nothing. `relative_to` gives, for each resource whose `source` is relative to its upstream target, that
+    target's task by the resource's name: two tasks over the same inputs and sections share one key, so without it the
+    targets of the two would be one to a task whose `source` does not name the target."""
+    tasks = [dict(relative_to)] if relative_to else []  # a part of its own, so every other key keeps its four
+    return _key(_section_hashes(inputs), stream.content_hash, _link_part(link), _section_hashes(sections), *tasks)
 
 
 def target_dir(root: Path, task: str, key: str) -> Path:

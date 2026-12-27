@@ -12,7 +12,15 @@ MANIFEST_RESOURCES = "resources"
 MANIFEST_UPSTREAM_KEYS = "upstream_keys"
 MANIFEST_PROJECT = "project"
 MANIFEST_BUILT = "built"  # says what one call did, so never written
-MANIFEST_ADDED = (MANIFEST_RESOURCES, MANIFEST_UPSTREAM_KEYS, MANIFEST_PROJECT)  # left out while empty
+MANIFEST_UPSTREAM_TASKS = "upstream_tasks"
+MANIFEST_CONVERTED = "converted"
+MANIFEST_ADDED = (  # left out while empty
+    MANIFEST_RESOURCES,
+    MANIFEST_UPSTREAM_KEYS,
+    MANIFEST_PROJECT,
+    MANIFEST_UPSTREAM_TASKS,
+    MANIFEST_CONVERTED,
+)
 PROJECT_GIT = "git"
 PROJECT_VERSIONS = "versions"
 LINK_FINGERPRINT = "fingerprint"
@@ -20,6 +28,7 @@ LINK_UPSTREAMS = "upstreams"
 RESOURCE_ACCESS = "access"
 RESOURCE_INPUTS = "inputs"
 RESOURCE_WIDENED = "widened"
+RESOURCE_CONVERTED = "converted"
 
 TASK_READING = "reading"
 TASK_PREPROCESSING = "preprocessing"
@@ -34,7 +43,7 @@ SECTION_INPUTS = "inputs"
 LOGGING_FORMAT = "format"  # the field of a logging section that names its log format
 RESOURCE_NAME_REFUSED_CHARACTERS = (".",)  # a resource name is one segment of a dotted path
 
-FLAT_PARTITION = ""  # a source without partitions is one partition, which no name labels
+FLAT_PARTITION = ""  # a flat source is one partition, which no name labels
 
 RULE_MISSING = "missing"
 RULE_RANGE = "range"

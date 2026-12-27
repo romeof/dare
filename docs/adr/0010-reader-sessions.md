@@ -39,14 +39,17 @@ counted batches and rows from the stream's start, so an error deep in one partit
 
 ## Consequences
 
-- A task run through `run_task` lists each source once and opens each file of a streamed or looked-up resource once.
+- A task run through `run_task` lists each source and opens each file of a streamed or looked-up resource once per
+  resource: each resource's reader has a session of its own, so two resources over one source list and open it twice
+  (amended 2026-12-25).
 - A lookup keeps every file it reads open until the run ends, with each open file's metadata in memory (a Parquet
   part's footer), counting toward the process's open-file limit: at the limit the next open fails, publishing nothing,
   and the staging directory may stay until the next build of that target. This follows from the design and is not
   measured; [`docs/library.md`](../library.md) gives the remedy.
 - A streamed resource's handle may be opened, read and closed by different threads when the stream prefetches. Every
-  built-in reader's library was checked opening a file in one thread, reading it in a second and closing it in a third,
-  its data equal to a one-thread read; a project reader whose library does not allow it runs at `prefetch_batches: 0`.
+  built-in reader's library allows it, tested per reader in `dev/tests/test_resources.py` since 2026-12-25: a file
+  opened, read and closed by three threads, its data equal to a one-thread read, and a prefetching stream beside a
+  lookup of the same file. A project reader whose library does not allow it runs at `prefetch_batches: 0`.
 - A held handle's failing close fails the run at the session's end, fails the next read of a one-pass session, or, for
   a read left suspended past its session, is logged at ERROR when that read is closed
   ([`docs/partitions.md`](../partitions.md#sessions)).

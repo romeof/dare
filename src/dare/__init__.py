@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from dare import cli, logconfig
 from dare.config import load_config, load_workflow
-from dare.constants import FLAT_PARTITION
-from dare.contract import Batch, Partition
+from dare.constants import FLAT_PARTITION, RESOURCE_ACCESS, RESOURCE_CONVERTED, RESOURCE_INPUTS, RESOURCE_WIDENED
+from dare.contract import Batch, Partition, datetime_counts, datetimes, strings
 from dare.errors import (
     ConfigError,
     ContractError,
@@ -112,6 +112,10 @@ __all__ = [
     "PartitionedReader",
     "PreprocessingSection",
     "ProvenanceError",
+    "RESOURCE_ACCESS",
+    "RESOURCE_CONVERTED",
+    "RESOURCE_INPUTS",
+    "RESOURCE_WIDENED",
     "RangeRule",
     "Reader",
     "ReaderError",
@@ -135,6 +139,8 @@ __all__ = [
     "build_reader",
     "cli",
     "common_length",
+    "datetime_counts",
+    "datetimes",
     "load_config",
     "load_workflow",
     "logconfig",
@@ -148,6 +154,7 @@ __all__ = [
     "run_graph",
     "run_task",
     "run_workflow",
+    "strings",
     "target_dir",
     "task_target",
 ]

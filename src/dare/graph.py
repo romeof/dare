@@ -52,15 +52,15 @@ def run_graph(tasks: Sequence[Task], logger: logging.Logger | None = None) -> di
 
     A duplicate name, a read that names no task of `tasks`, or a cycle is a `ValueError` before any task runs. Each
     task's `run` gets the target of each task it reads, by that task's name: `Path(manifest.output)`, the target's
-    current absolute path, so the hand-off holds from any working directory and after an outputs root moves (a task
-    reading a target then gets a new key, since the source it reads names the path). A task whose `run` raises an
-    `Exception` or returns no manifest (`None`, an object lacking `built` or a field its summary line prints, an
-    `output` no `Path` accepts) is `FAILED`, its exception kept in its outcome with its traceback, so the locals of its
-    frames live until the outcomes are dropped; every task reading it, directly or through another, is `BLOCKED` and
-    never called, while the tasks that do not read it still run. After the last of them, a run with a failure raises
-    one `GraphError` holding every outcome, chained from the first failure in run order, its message the failed tasks'
-    lines (each the task's name, then its error) joined by `"; "` in run order, then `"; blocked: "` and the blocked
-    tasks' names in run order.
+    current absolute path, so the hand-off holds from any working directory and after an outputs root moves (a task then
+    gets a new key where a source it reads names a target by its path, and so does every task downstream of it; a source
+    relative to its upstream target names no path). A task whose `run` raises an `Exception` or returns no manifest
+    (`None`, an object lacking `built` or a field its summary line prints, an `output` no `Path` accepts) is `FAILED`,
+    its exception kept in its outcome with its traceback, so the locals of its frames live until the outcomes are
+    dropped; every task reading it, directly or through another, is `BLOCKED` and never called, while the tasks that do
+    not read it still run. After the last of them, a run with a failure raises one `GraphError` holding every outcome,
+    chained from the first failure in run order, its message the failed tasks' lines (each the task's name, then its
+    error) joined by `"; "` in run order, then `"; blocked: "` and the blocked tasks' names in run order.
 
     Any other exception propagates at once, unwrapped, each failure carried until then attached as a note (its line),
     and no outcome is returned: a `KeyboardInterrupt` or `SystemExit` from a task; an error raised while a failure is

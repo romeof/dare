@@ -128,6 +128,13 @@ class DatasetSection(Frozen):
     options: dict[str, Any] = Field(default_factory=dict)
     columns: tuple[Column, ...] = Field(min_length=1)
 
+    @property
+    def unbound(self) -> bool:
+        """Whether `source` still names a place in an upstream target, so no reader can be built from it: never for a
+        dataset section, a `Resource` answering by its field. Here because the reader registry, which refuses such a
+        section, cannot import `Resource`."""
+        return False
+
 
 class StreamSection(Frozen):
     """How a stage streams: rows per batch and batches prefetched by a producer thread (0 = same thread)."""

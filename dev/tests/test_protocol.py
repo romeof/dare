@@ -881,7 +881,15 @@ def test_a_manifest_the_base_wrote_loads(tmp_path: Path) -> None:
     (target / "manifest.json").write_text(json.dumps(BASE_MANIFEST), encoding="utf-8")
     manifest = read_manifest(target)
     assert {name: getattr(manifest, name) for name in BASE_MANIFEST} == BASE_MANIFEST
-    assert (manifest.resources, manifest.upstream_keys, manifest.project, manifest.built) == ({}, {}, {}, False)
+    loaded = (
+        manifest.resources,
+        manifest.upstream_keys,
+        manifest.project,
+        manifest.built,
+        manifest.upstream_tasks,
+        manifest.converted,
+    )
+    assert loaded == ({}, {}, {}, False, {}, [])
 
 
 @pytest.mark.parametrize("through", ["run_task", "produce"])

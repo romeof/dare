@@ -2,28 +2,29 @@
 model, dare's `Workflow` or a project's own.
 
 Every failure is a `ConfigError` naming the source that supplied the offending value: a file, `--set`, or the merged
-config when no single source did (a missing key). Validation, the cross-field checks and, for every dataset section,
-resource and bundle of resources of the root, the reader lookup, its options and the column contract, the bundle's and
-the rules' checks, and the lookup of every top-level logging section's format all run here, before any task object
-exists.
+config when no single source did (a missing key). Validation, the cross-field checks and, for every top-level dataset
+section and resource and every bundle of resources of the root, nested in a section or not, the reader lookup, its
+options and the column contract, a source stated relative to its upstream target, the bundle's and the rules' checks,
+and the lookup of every top-level logging section's format all run here, before any task object exists.
 """
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
 from dare.constants import LOGGING_FORMAT, LOOKUP_BATCH_ROWS, MERGED_SOURCE, SET_SOURCE
 from dare.errors import ConfigError
-from dare.inputs import Resource, build_resource, build_resources, check_bundle
+from dare.inputs import Resource, bind_source, bind_sources, build_resource, build_resources, check_bundle
 from dare.logconfig import formatter
 from dare.readers import build_reader
 from dare.schema import DatasetSection, Frozen, LoggingSection, Workflow, config_error
 
 _HINT = "; every rule family is a list: change rules through an overlay"
+_STAND_IN = Path()  # for the upstream target a run names: a source bound to it is checked, never read
 
 
 def load_workflow(config: Path, overlays: Sequence[Path], sets: Sequence[str]) -> Workflow:
@@ -35,14 +36,19 @@ def load_workflow(config: Path, overlays: Sequence[Path], sets: Sequence[str]) -
 def load_config[M: Frozen](model: type[M], config: Path, overlays: Sequence[Path], sets: Sequence[str]) -> M:
     """The validated root `model` of `config`, each overlay merged over it in order, then each `--set dotted.key=value`.
 
-    Mappings merge recursively; lists and scalars replace. A failure is raised as a `ConfigError` rendered
-    `<source>: <dotted.path>: <message>`. The reader of every top-level field holding a `DatasetSection` is built here
-    at that field's path (its name looked up, its options validated, the column contract checked), then dropped, so an
-    unknown reader name, a bad option or a bad contract fails with its located source before any task exists. A
-    top-level `Resource` is built with its rules (`<field>.rules`); a top-level non-empty mapping of resources is one
-    task's bundle, checked to be driven by exactly one of them, streamed or pulled, each built at `<field>.<name>`
-    (resources several tasks share are separate top-level fields). A top-level `LoggingSection`'s format must be
-    registered (`logconfig.register_format`), else it fails at `<field>.format`.
+    Mappings merge recursively; lists and scalars replace; a mapping a YAML anchor shares, put at keys that held no
+    mapping yet, stays one mapping, so an overlay or `--set` into one alias changes every alias and moves the source of
+    each. A failure is raised as a `ConfigError` rendered `<source>: <dotted.path>: <message>`. The reader of every
+    top-level field holding a `DatasetSection` is built here at that field's path (its name looked up, its options
+    validated, the column contract checked), then dropped, so an unknown reader name, a bad option or a bad contract
+    fails with its located source before any task exists. A top-level `Resource` is built with its rules
+    (`<field>.rules`); a non-empty mapping of resources, a top-level field or nested below one through sections and
+    mappings, never a list, is one task's bundle, checked to be driven by exactly one of them, streamed or pulled, each
+    built at its dotted path, `<field>.<name>` or `<section>.<bundle>.<name>` (resources several tasks share are
+    separate top-level fields); a lone resource, dataset or logging section nested there is checked where it runs. A
+    resource whose `source` is relative to its upstream target is built as any other, that `source` checked as written,
+    since the target is known only in a run. A top-level `LoggingSection`'s format must be registered
+    (`logconfig.register_format`), else it fails at `<field>.format`.
     """
     merged = _Merged()
     for path in (config, *overlays):
@@ -55,31 +61,73 @@ def load_config[M: Frozen](model: type[M], config: Path, overlays: Sequence[Path
         raise merged.locate(config_error(exc, merged.data)) from exc
     except ConfigError as exc:
         raise merged.locate(exc) from exc
-    for name, value in root:
-        try:
+    try:
+        for name, value in root:
             _check_field(value, name)
-        except ConfigError as exc:
-            raise merged.locate(exc) from exc
+        entered: dict[int, object] = {id(root): root}
+        for name, value in _own_values(root):
+            _check_nested(value, name, entered)
+    except ConfigError as exc:
+        raise merged.locate(exc) from exc
     return root
 
 
 def _check_field(value: object, path: str) -> None:
-    """The load-time build of a top-level field at `path`: a resource, then a bundle of resources, then a dataset
-    section (a `Resource` is one, so it is tested first, else its rules would go unchecked); a logging section's format
-    is looked up."""
+    """The load-time check of one value the root yields, at `path` and no deeper, since the root yields the properties
+    it has cached beside its fields: a resource built with its rules, a `source` relative to its upstream target bound
+    to a stand-in (a `Resource` is a `DatasetSection`, so it is tested first, else its rules would go unchecked), a
+    dataset section's reader, a logging section's format, or a bundle."""
     if isinstance(value, Resource):
-        build_resource(value, LOOKUP_BATCH_ROWS, path)
-    elif isinstance(value, Mapping) and value and all(isinstance(item, Resource) for item in value.values()):
-        check_bundle(value, path)
-        build_resources(value, LOOKUP_BATCH_ROWS, path)
+        build_resource(bind_source(value, _STAND_IN, path), LOOKUP_BATCH_ROWS, path)
     elif isinstance(value, DatasetSection):
         build_reader(value, LOOKUP_BATCH_ROWS, path=path)
     elif isinstance(value, LoggingSection):
         formatter(value.format, f"{path}.{LOGGING_FORMAT}")
+    else:
+        _check_mapping(value, path)
+
+
+def _check_nested(value: object, path: str, entered: dict[int, object]) -> None:
+    """Every bundle below a field's value checked at its own dotted path under `path`, reached through model fields,
+    extras and mapping values, never a sequence. `entered` holds the values entered so far by id, the root first: none
+    is entered again, since a validator may link a section to the one that holds it."""
+    children: Iterable[tuple[str, object]]
+    if isinstance(value, RootModel):
+        children = [(path, value.root)]  # a root model's value sits at the model's own path
+    elif isinstance(value, BaseModel):
+        children = [(f"{path}.{name}", child) for name, child in _own_values(value)]
+    elif isinstance(value, Mapping):
+        children = [(f"{path}.{name}", child) for name, child in value.items()]
+    else:
+        return
+    if id(value) in entered:
+        return
+    entered[id(value)] = value
+    for at, child in children:
+        _check_mapping(child, at)
+        _check_nested(child, at, entered)
+
+
+def _check_mapping(value: object, path: str) -> None:
+    """A non-empty mapping of resources checked as one task's bundle at `path`; any other value passes, a mapping typed
+    `Any` included, which holds no `Resource`."""
+    if isinstance(value, Mapping) and value and all(isinstance(item, Resource) for item in value.values()):
+        check_bundle(value, path)
+        build_resources(bind_sources(value, dict.fromkeys(value, _STAND_IN), path), LOOKUP_BATCH_ROWS, path)
+
+
+def _own_values(model: BaseModel) -> Iterator[tuple[str, object]]:
+    """What `model` was given, by name: its fields' values, then its extras, which a typed `__pydantic_extra__`
+    validates, resources included. The fields are read from the instance: its iteration, which a model may override,
+    yields the properties it has cached too, and a deprecated field warns when read as an attribute."""
+    fields = type(model).model_fields
+    yield from ((name, value) for name, value in vars(model).items() if name in fields)
+    yield from (model.model_extra or {}).items()
 
 
 class _Merged:
-    """The merged mapping and, per leaf dotted path, the source that last set it."""
+    """The merged mapping and, per leaf dotted path, the source that last set it. A mapping a YAML anchor shares is one
+    node at several paths, a list item's included, and a source that changes it is recorded at each."""
 
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
@@ -88,7 +136,7 @@ class _Merged:
 
     def merge(self, incoming: Mapping[str, Any], source: str) -> None:
         self._sources.append(source)
-        self._merge(self.data, copy.deepcopy(incoming), "", len(self._sources) - 1)
+        self._merge(self.data, copy.deepcopy(incoming), len(self._sources) - 1)
 
     def set(self, item: str) -> None:
         """Set one mapping leaf to a YAML scalar, creating missing intermediate mappings."""
@@ -105,28 +153,40 @@ class _Merged:
                 path = ".".join(parts[: depth + 1])
                 raise ConfigError(path, f"holds a {_kind(child)}, which --set cannot address into{_HINT}", SET_SOURCE)
             node = child
-        self._replace(node, parts[-1], value, key, len(self._sources) - 1)
+        self._replace(node, parts[-1], value, self._places(node), len(self._sources) - 1)
 
     def locate(self, error: ConfigError) -> ConfigError:
         """`error` re-labelled with the source of its path."""
         return ConfigError(error.path, error.message, self._origin(error.path))
 
-    def _merge(self, target: dict[str, Any], incoming: Mapping[str, Any], prefix: str, origin: int) -> None:
+    def _merge(self, target: dict[str, Any], incoming: Mapping[str, Any], origin: int) -> None:
+        places: list[str] | None = None  # taken once for all the keys replaced: the walk covers the merged data
         for key, value in incoming.items():
-            path = f"{prefix}{key}"
             current = target.get(key)
             if isinstance(value, dict) and isinstance(current, dict):
-                self._merge(current, value, f"{path}.", origin)
+                self._merge(current, value, origin)
+                places = None  # a child that sits elsewhere too may have gained or lost `target` there, in a list
             else:
-                self._replace(target, key, value, path, origin)
+                if places is None:
+                    places = self._places(target)
+                self._replace(target, key, value, places, origin)
 
-    def _replace(self, target: dict[str, Any], key: str, value: object, path: str, origin: int) -> None:
-        """Replace a node: the origins of the old node and everything below it go, so a node whose kind changes
-        (a scalar or null replaced by a mapping, or the reverse) keeps no stale origin."""
-        for recorded in [recorded for recorded in self._origins if recorded == path or recorded.startswith(f"{path}.")]:
-            del self._origins[recorded]
+    def _places(self, node: dict[str, Any]) -> list[str]:
+        """Every place that holds `node`, as the prefix of its keys' dotted paths."""
+        # The root mapping is created in `__init__` and never inserted below itself: it sits at the root alone.
+        return [""] if node is self.data else list(_held(self.data, node, "", frozenset()))
+
+    def _replace(self, target: dict[str, Any], key: str, value: object, places: list[str], origin: int) -> None:
+        """Replace a node at every one of `places`, those that hold `target`: the origins of the old node and everything
+        below it go, so a node whose kind changes (a scalar or null replaced by a mapping, or the reverse) keeps no
+        stale origin."""
         target[key] = value
-        self._record(value, path, origin)
+        for prefix in places:
+            path = f"{prefix}{key}"
+            below = f"{path}."
+            for recorded in [recorded for recorded in self._origins if recorded == path or recorded.startswith(below)]:
+                del self._origins[recorded]
+            self._record(value, path, origin)
 
     def _record(self, value: object, path: str, origin: int) -> None:
         if isinstance(value, dict):
@@ -136,15 +196,39 @@ class _Merged:
             self._origins[path] = origin
 
     def _origin(self, path: str) -> str:
-        """The source of the longest recorded prefix of `path`; else, of the entries below `path`, the one applied last
-        (an unknown key holding a mapping is reported at the key alone); else the merged config (a missing key)."""
-        parts = path.split(".") if path else []
-        for size in range(len(parts), 0, -1):
+        """The source recorded at `path`; else, of the entries below it, the one applied last (an unknown key holding a
+        mapping is reported at the key alone); else that of its longest recorded prefix; else the merged config (a
+        missing key). The entries below come before a prefix: a list item changed through a YAML anchor has entries of
+        its own, while the list's keeps the file that set the list."""
+        exact = self._origins.get(path)
+        if exact is not None:
+            return self._sources[exact]
+        below = [origin for recorded, origin in self._origins.items() if not path or recorded.startswith(f"{path}.")]
+        if below:
+            return self._sources[max(below)]
+        parts = path.split(".")
+        for size in range(len(parts) - 1, 0, -1):
             origin = self._origins.get(".".join(parts[:size]))
             if origin is not None:
                 return self._sources[origin]
-        below = [origin for recorded, origin in self._origins.items() if not path or recorded.startswith(f"{path}.")]
-        return self._sources[max(below)] if below else MERGED_SOURCE
+        return MERGED_SOURCE
+
+
+def _held(
+    value: dict[Any, Any] | list[Any], node: dict[str, Any], prefix: str, ancestors: frozenset[int]
+) -> Iterator[str]:
+    """Every place `node` holds in `value`, as the prefix of its keys' dotted paths: `prefix` where `value` is the node,
+    else with each mapping key or list index on the way added, closed by a dot. No node is entered again on its own
+    descent (`ancestors`, the ids of the nodes above), `node` itself included, so none of its places lies below another:
+    an anchored mapping may hold itself through a list."""
+    if value is node:
+        yield prefix
+        return
+    children: Iterable[tuple[object, object]] = value.items() if isinstance(value, dict) else enumerate(value)
+    inner = ancestors | {id(value)}
+    for key, child in children:
+        if isinstance(child, dict | list) and id(child) not in inner:  # a scalar holds nothing
+            yield from _held(child, node, f"{prefix}{key}.", inner)
 
 
 def _read(path: Path) -> dict[str, Any]:

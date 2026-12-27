@@ -3,13 +3,14 @@ the source that supplied the offending value and its dotted path."""
 
 import copy
 import math
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from dare.config import load_workflow
+from dare.config import _Merged, load_workflow
 from dare.errors import ConfigError
 from dare.readers.registry import BUILTIN_MODULES
 from dare.schema import Workflow
@@ -368,6 +369,149 @@ def test_missing_key_names_the_merged_config(tmp_path: Path) -> None:
     del content["dataset"]["source"]
     config = write(tmp_path / "base.yaml", content)
     fails(config, "merged config: dataset.source: Field required")
+
+
+def test_a_dataset_without_columns_names_the_merged_config(tmp_path: Path) -> None:
+    """DARE's own dataset keeps its contract required: only a project's `attrs` resource may omit it."""
+    content = copy.deepcopy(BASE)
+    del content["dataset"]["columns"]
+    fails(write(tmp_path / "base.yaml", content), "merged config: dataset.columns: Field required")
+
+
+def merged(layers: Mapping[str, dict[str, Any]]) -> _Merged:
+    """`layers`, a mapping of each source to its content, merged in order; a mapping one of them holds at several places
+    is shared there, as a YAML anchor shares it."""
+    config = _Merged()
+    for source, content in layers.items():
+        config.merge(content, source)
+    return config
+
+
+def assert_located(config: _Merged, sources: Mapping[str, str]) -> None:
+    """An error at each path of `sources` names its source."""
+    assert {path: config.locate(ConfigError(path, "refused")).source for path in sources} == sources
+
+
+def test_every_alias_of_a_shared_mapping_names_the_overlay_that_changed_one() -> None:
+    shared = {"reader": "basins"}
+    config = merged(
+        {
+            "base.yaml": {"inputs": {"gauges": shared, "spare": shared, "readings": {"reader": "basins"}}},
+            "overlay.yaml": {"inputs": {"spare": {"reader": "absent"}}},
+        }
+    )
+    assert_located(
+        config,
+        {
+            "inputs.gauges.reader": "overlay.yaml",
+            "inputs.spare.reader": "overlay.yaml",
+            "inputs.readings.reader": "base.yaml",
+        },
+    )
+
+
+def test_a_list_item_an_alias_changed_names_the_overlay_and_its_list_the_base() -> None:
+    item = {"name": "a"}
+    config = merged(
+        {
+            "base.yaml": {"templates": {"day": item}, "steps": [item, {"name": "b"}, {"parts": [item]}]},
+            "overlay.yaml": {"templates": {"day": {"nullable": True}}},
+        }
+    )
+    assert_located(
+        config,
+        {
+            "steps.0.nullable": "overlay.yaml",
+            "steps.0": "overlay.yaml",
+            "steps.2.parts": "overlay.yaml",  # a list inside an item, above a changed entry, records no source
+            "steps.0.name": "base.yaml",
+            "steps.1": "base.yaml",
+            "steps": "base.yaml",
+        },
+    )
+
+
+def test_an_anchored_mapping_merged_over_two_mappings_shares_only_what_it_adds() -> None:
+    added = {"sub": {"y": 1}}
+    config = merged(
+        {
+            "base.yaml": {"a": {"x": 1}, "b": {"x": 2}},
+            "first.yaml": {"a": added, "b": added},
+            "second.yaml": {"b": {"sub": {"y": 5}}},
+        }
+    )
+    assert config.data["a"] is not config.data["b"]
+    assert config.data["a"]["sub"] is config.data["b"]["sub"]
+    assert_located(config, {"a.sub.y": "second.yaml", "b.sub.y": "second.yaml", "a.x": "base.yaml"})
+
+
+@pytest.mark.parametrize(
+    ("changes", "walks"),
+    [
+        ({"reader": "absent", "source": "x", "access": "table"}, 1),
+        ({"reader": "absent", "options": {"a": 2, "b": 3}, "access": "table"}, 3),  # again after the merge below
+    ],
+    ids=["one-mapping", "a-mapping-below"],
+)
+def test_the_merged_data_is_walked_once_per_changed_mapping(changes: dict[str, Any], walks: int) -> None:
+    """The walk finds the places of a changed mapping: taken per key, it makes an overlay's cost grow with the size of
+    the configuration times the keys changed."""
+    seen = []
+
+    class Walked(dict[str, Any]):
+        """A mapping beside the changed one, which every walk goes through."""
+
+        def items(self) -> Any:
+            seen.append(self)
+            return super().items()
+
+    config = merged({"base.yaml": {"inputs": {"gauges": {"options": {"a": 1}}, "spare": Walked(reader="basins")}}})
+    seen.clear()
+    config.merge({"inputs": {"gauges": changes}}, "overlay.yaml")
+    assert len(seen) == walks
+
+
+def test_a_place_a_mapping_loses_while_it_merges_names_no_source() -> None:
+    """`task` sits in the list its `shared` holds too, until the overlay empties that list between two changes of
+    `task`: the second is recorded where `task` still sits."""
+    shared: dict[str, Any] = {}
+    task = {"shared": shared}
+    shared["steps"] = [task]
+    config = merged(
+        {
+            "base.yaml": {"task": task, "shared": shared},
+            "overlay.yaml": {"task": {"first": 1, "shared": {"steps": {}}, "last": 2}},
+        }
+    )
+    assert config.data["shared"] == {"steps": {}}
+    assert_located(config, {"task.first": "overlay.yaml", "task.last": "overlay.yaml", "shared.steps": "merged config"})
+
+
+def test_a_mapping_holding_itself_through_a_list_is_merged() -> None:
+    """The walk for the places of `beside` goes through `node`, and ends."""
+    node: dict[str, Any] = {"size": 1}
+    node["parts"] = [node]
+    config = merged(
+        {
+            "base.yaml": {"node": node, "beside": {"size": 1}},
+            "overlay.yaml": {"node": {"size": 2}, "beside": {"size": 2}},
+        }
+    )
+    assert_located(config, {"node.size": "overlay.yaml", "node.parts": "base.yaml", "beside.size": "overlay.yaml"})
+
+
+@pytest.mark.parametrize(
+    ("base", "overlay", "path", "source"),
+    [
+        ({"": 5, "x": 1}, {"x": 2}, "", "base.yaml"),
+        ({"a": 1}, {"a.b": {"c": 1}}, "a.b", "overlay.yaml"),
+    ],
+    ids=["an-empty-root-key", "a-key-holding-a-dot"],
+)
+def test_an_error_at_a_key_names_the_file_that_wrote_the_key(
+    base: dict[str, Any], overlay: dict[str, Any], path: str, source: str
+) -> None:
+    assert_located(merged({"base.yaml": base, "overlay.yaml": overlay}), {path: source})
 
 
 def test_overlays_merge_mappings_and_replace_lists_in_order(tmp_path: Path) -> None:

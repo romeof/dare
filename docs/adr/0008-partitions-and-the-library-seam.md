@@ -12,13 +12,28 @@ of rows, so a consumer could not tell where one entity ended, and no process cou
 ## Decision
 
 - **Partitions.** A source is a sequence of partitions, each known by a label unique within it (`Partition`, a string);
-  a source without partitions is one partition labelled `FLAT_PARTITION` (`""`). The label rides on the batch
+  a flat source is one partition labelled `FLAT_PARTITION` (`""`). The label rides on the batch
   (`Batch.partition`), beside the columns and never as one. Amends [ADR 0001](0001-common-representation.md): the
   representation stands, and the label is metadata beside it.
+- **An empty listing** (added 2026-12-26). A listing without a label was always the error "no partition to read". A
+  reader class accepts one with `ACCEPTS_EMPTY_LISTING = True`, and its source then reads as empty: no batch, no
+  partition end, a target whose manifest records no partition. For every other class the error stays. The class alone
+  decides, no property and no instance, so no configuration does. A flat source still lists its one label, so an empty
+  file stays one partition of no rows. DARE's own target reader accepts an empty listing and refuses a manifest that
+  records rows but no partition, which the error caught before. Amends [ADR 0009](0009-resources-and-run-task.md), whose
+  table held one partition.
 - **Declared widening.** A reader may declare that it widens a column's stored integer dtype to the contract's
   (`Reader.widened`); `build_reader` refuses a declaration that names no int column of the contract, and the manifest
   records it as `widened`. Amends [ADR 0002](0002-data-contract.md): another stored type is still an error, unless the
   reader declares that integer widening.
+- **Declared conversion** (added 2026-12-26). An integer widening was the only cast a reader could declare, so any other
+  left no trace. A reader now also declares the columns it casts from another stored dtype in a way that can change a
+  value, float64 to float32 say (`Reader.converted`); the manifest lists them as `converted`, and so does the resource's
+  record. `build_reader` refuses a column the contract lacks, and one declared widened too, so `widened` still means
+  that no value changed. The list is the reader's word, not a measurement: DARE sees the converted arrays only, never
+  the stored dtype. No key reads it, so a target built before its reader's declaration is reused with the manifest it
+  has. Amends [ADR 0002](0002-data-contract.md), [ADR 0009](0009-resources-and-run-task.md) and [ADR
+  0016](0016-manifest-provenance.md).
 - **Four hooks.** A flat reader implements `_find` and `_iter_raw`; a `PartitionedReader` implements `_find`,
   `_partitions` (the labels, from metadata only) and `_iter_partition` (one partition's units), and its final
   `_iter_raw` reads the partitions in natural order, recording each label before its first unit. The finals are
@@ -50,6 +65,8 @@ of rows, so a consumer could not tell where one entity ended, and no process cou
 - Manifests are compatible one way: DARE reads a manifest written before this change as one flat partition without
   widenings, while an earlier DARE refuses a manifest holding the two new fields as "not a manifest" and still finds its
   target complete under the same key; two versions therefore keep separate outputs roots or rebuild with `--force`.
+  Amended 2026-12-26: an earlier DARE, which accepts no empty listing, loads the manifest of a target of no partition
+  and cannot read that target ("no partition to read").
 - Trade-offs: a partition is re-read whole, never a row range, and each re-read lists the source again; DARE's target
   reader re-reads its index and manifest and walks the part footers once per partition (left to a later benchmark); many
   short partitions mean many small row groups and part files; an order other than the natural one must be encoded in the
@@ -65,3 +82,10 @@ of rows, so a consumer could not tell where one entity ended, and no process cou
   still needed for re-reads.
 - A registered target reader: a configuration names a format, while this reader reads DARE's own layout; registering it
   would let a configuration name an internal layout.
+- A switch in the configuration for an empty listing (added 2026-12-26): whether a source may hold no partition is a
+  fact of its reader, as the dtypes it reads are, and a switch would let a configuration hide a listing that failed to
+  find any.
+- A float column named in `widened` (added 2026-12-26): a manifest could no longer tell a cast that keeps every value
+  from one that may not.
+- The stored dtype in the manifest (added 2026-12-26): it can differ between the files of one source, and DARE never
+  sees it.

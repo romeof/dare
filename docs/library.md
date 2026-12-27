@@ -32,7 +32,8 @@ A project imports `dare` and nothing below it: every name it needs is in `dare._
 | Readers | `Reader`, `SingleFileReader`, `PartitionedReader`, `NoOptions`, `MemoryMapOptions`, `Scalar`, `register_reader`, `build_reader`, `require_columns`, `common_length`, `natural_key` |
 | Rules | `RuleFamily`, `Tally`, `Mask`, `register_rule_family`, `rule_id` |
 | Data | `Batch`, `Partition`, `FLAT_PARTITION` |
-| Tasks | `produce`, `Consumer`, `run_task`, `ResourceConsumer`, `PartitionConsumer`, `FailureConsumer`, `Resources`, `task_target`, `run_workflow`, `Manifest`, `read_manifest`, `target_dir` |
+| Conversions | `datetime_counts`, `strings` (a reader's), `datetimes` (a consumer's) |
+| Tasks | `produce`, `Consumer`, `run_task`, `ResourceConsumer`, `PartitionConsumer`, `FailureConsumer`, `Resources`, `task_target`, `run_workflow`, `Manifest`, `read_manifest`, `target_dir`; `RESOURCE_ACCESS`, `RESOURCE_INPUTS`, `RESOURCE_WIDENED`, `RESOURCE_CONVERTED`, the keys of a manifest's per-resource record, the last present only where the reader declares a conversion |
 | Task graph | `run_graph`, `Task`, `Status`, `Outcome` |
 | Entry points | the modules `cli` (`add_arguments`, `start`, `exit_on_error`) and `logconfig` (`setup`, `register_format`) |
 | Errors | `DareError`, `ConfigError`, `ContractError`, `ReaderError`, `RuleError`, `StreamError`, `TargetError`, `ProvenanceError`, `GraphError`, `Location` |
@@ -48,12 +49,25 @@ a `DatasetSection` names the reader, its source, its options and the column cont
 size and the prefetch depth; an `OutputsSection` sets the outputs root. `load_config(Root, config, overlays, sets)`
 loads it as DARE loads its workflow: a base file, each overlay merged over it in order (mappings recursively, lists and
 scalars replaced), then each `--set dotted.key=value`. Every failure is a `ConfigError` rendered `<source>:
-<dotted.path>: <message>`, its source the file or `--set` that supplied the value. For every top-level field holding a
-`DatasetSection`, the reader is looked up, its options are validated and the contract is checked at that field's path. A
-top-level `Resource` is checked the same way, its rules bound at `<field>.rules`; a top-level non-empty mapping of
-resources is one task's bundle, checked to be driven by exactly one of them, streamed or pulled, each resource checked
-at `<field>.<name>` (resources several tasks share are separate top-level fields); a top-level `LoggingSection`'s
-`format` is looked up among the registered formats ([Entry points and logging](#entry-points-and-logging)). A bad
+<dotted.path>: <message>`, its source the file or `--set` that supplied the value. A mapping shared through a YAML
+anchor is one mapping of the merged configuration wherever a file puts it at a key that holds no mapping yet, so an
+overlay or `--set` into one alias changes every alias and moves the error source of every path that holds it, a list
+item's included; an overlay's anchored mapping over mappings already there merges into each instead, leaving them
+shared or apart as they were, a `<<` merge key copies the anchored entries into a mapping of its own, and in both cases
+each mapping inside lands the same way.
+
+For every top-level field holding a `DatasetSection`, the reader is looked up, its options are validated and the
+contract is checked at that field's path. A top-level `Resource` is checked the same way, its rules bound at
+`<field>.rules`; a top-level non-empty mapping of resources is one task's bundle, checked to be driven by exactly one of
+them, streamed or pulled, each resource checked at `<field>.<name>` (resources several tasks share are separate
+top-level fields); a top-level `LoggingSection`'s `format` is looked up among the registered formats ([Entry points and
+logging](#entry-points-and-logging)). A bundle nested in a section, through its fields or the values of its mappings but
+never a list, is checked as a top-level one at its own dotted path, `<section>.<bundle>.<name>`, while a lone resource
+or section nested there is checked where it runs. What the model itself refuses, a wrong type or an unknown column
+dtype, is named at the first resource as written. A bundle's names and driver are checked next, then every relative
+`source`, then its resources in sorted name order, each in full, so an error there in a mapping several of them share,
+`options` say, is named at the first in that order that refuses it. A `source` relative to its upstream target is
+checked as written, since the target is known only in a run ([below](#a-source-relative-to-its-upstream-target)). A bad
 reader name, option, contract, rule or log format therefore fails at load, before any task:
 
 ```
@@ -83,8 +97,52 @@ reads in `DTYPES`, every one by default, and `build_reader` refuses a contract c
 `<path>.columns.<index>.dtype`; it opens its files through `self.hold`, so a session shares them, and returns the
 source's attributes from `_attrs` ([`adding-a-format.md`](adding-a-format.md)). A reader exists once its module is
 imported, so a project imports the module that registers it before the configuration naming it is loaded. A relative
-`source` starts at the working directory: every read resolves it there, and the fingerprint records each file's
-absolute path.
+`source` starts at the working directory: every read resolves it there, and the fingerprint records each file's absolute
+path. One stated relative to its upstream target starts at that target instead, and its reader gets it absolute
+([below](#a-source-relative-to-its-upstream-target)).
+
+A source that lists no partition is an error, "no partition to read", unless its reader's class accepts an empty
+listing:
+
+```python
+@register_reader
+class SparseReader(BasinsReader):
+    """The sample's reader over an archive that may hold no basin yet."""
+
+    name = "basins-sparse"
+    ACCEPTS_EMPTY_LISTING = True
+```
+
+The example, quoted from `dev/tests/test_resources.py`, derives from the second sample's reader. Its source then reads
+as empty: a task it drives publishes a target whose manifest records no partition and `rows_in` 0. The class alone
+decides, so no option turns this on, and a source that names no file stays an error.
+[`partitions.md`](partitions.md#the-listing) states the limits.
+
+A reader that casts a stored dtype to the contract's in a way that can change a value declares the columns by overriding
+`converted()`, as this one, quoted from the same module, does:
+
+```python
+@register_reader
+class DoublesReader(BasinsReader):
+    """The sample's reader over an archive that stores each float32 column of the contract as float64."""
+
+    name = "basins-doubles"
+
+    def converted(self) -> frozenset[str]:
+        return frozenset(column.name for column in self.columns if column.dtype is Dtype.FLOAT32)
+
+    def _iter_partition(self, label: Partition) -> Generator[dict[str, NDArray[Any]], None, None]:
+        for arrays in super()._iter_partition(label):
+            yield arrays | {name: arrays[name].astype(np.float32) for name in self.converted()}
+```
+
+The manifest of a task the reader drives lists the columns as `converted`; under `run_task` each resource's record lists
+its own. The declaration is owed for float64 to float32, an int64 to a float and stored text to a number. None is owed
+where no value can change: an integer widening, which has `widened()`, float32 to float64, and `strings` and
+`datetime_counts`, which keep every value or refuse; nor for a text format, which stores no dtype. A reader's own cast
+that refuses every value it would change owes none either, and may be declared all the same, so that the manifest lists
+the column. `build_reader` refuses a column the contract lacks, and one declared widened too. DARE sees the converted
+arrays only, so the list is the reader's word, and a cast it does not declare stays unrecorded.
 
 ## The consumer
 
@@ -94,7 +152,8 @@ A project's task writes its payload through a consumer, any object with the two 
   (`batch.partition`), the partitions arrive in `partitions()` order, and a partition without rows arrives as no batch,
   while the manifest's `partitions` lists every partition;
 - `finish(directory)`, once after the last batch and before publication, returns the rows the payload holds, which the
-  manifest records as `rows_out`.
+  manifest records as `rows_out`. Over a source that lists no partition neither `consume` nor `end_partition` is called,
+  so a file that must always be there is written here.
 
 Three optional methods tell it more, each the method of a protocol that `isinstance` tests once per run:
 
@@ -130,7 +189,8 @@ whatever the paths none returns with it inside the staging directory. DARE reads
 against the working directory throughout the run: in every stream read (in the producer thread, while the consumer's
 calls run, when the stream prefetches), in every `Resources` read, and after `finish`, through the manifest, the
 publication and the cleanup. A change before `finish` returns can fail a read, with `abort`; one in `finish` breaks the
-build afterwards, with no `abort`, and the staging directory may stay until the next build of that target.
+build afterwards, with no `abort`, and the staging directory may stay until the next build of that target. A `source`
+relative to its upstream target is none of these: the call binds it to the target's absolute path.
 
 The errors are split by their cause: DARE raises its own, each a `DareError`, for input and output (the configuration,
 the reader and the contract, the rules, the target, the provenance), and a consumer raises the project's own for its
@@ -149,10 +209,10 @@ and returns its manifest:
    manifest, not `built` and its `output` naming where the target is now, and the consumer is not called.
 4. Otherwise the reader's batches, re-cut to `stream.batch_rows` rows (the last of each partition shorter) and
    prefetched `stream.prefetch_batches` deep, drive the consumer; then the manifest is written (the task, the key, the
-   `dataset`, `stream` and project sections with their hashes, the inputs, row counts and timings, the partitions and
-   the declared widenings) and the directory is published in one step; the manifest returned is `built`. An exception
-   at any point publishes nothing and removes the staging directory, a `FailureConsumer` told first. So does a streamed
-   partition that the listing taken before the stream lacks, or one arriving after a partition listed later: a
+   `dataset`, `stream` and project sections with their hashes, the inputs, row counts and timings, the partitions, the
+   declared widenings and conversions) and the directory is published in one step; the manifest returned is `built`. An
+   exception at any point publishes nothing and removes the staging directory, a `FailureConsumer` told first. So does a
+   streamed partition that the listing taken before the stream lacks, or one arriving after a partition listed later: a
    `TargetError`, raised before the consumer sees that batch.
 
 Without `upstream`, the key hashes the fingerprint of every file the reader resolves (absolute path, size and
@@ -163,10 +223,10 @@ or the call is a `ValueError`: only then does the upstream key cover what is rea
 passes; a file reached through a link that leaves the upstream target is refused. No rule runs on this path; a task
 with rules runs through `run_task`.
 
-`produce` keeps one dataset and one form of key: it takes no `rebuild`, no project provenance (`code`, `packages`) and
-no mapping of several upstreams, and `task_target` names no target of it. A project that needs one of them runs the
-task through `run_task`, as a bundle of one `stream` resource, under another key, since the bundle key hashes each
-resource's section by its name.
+`produce` keeps one dataset and one form of key: it takes no `rebuild`, no project provenance (`code`, `packages`), no
+mapping of several upstreams and no `source` relative to its upstream target, and `task_target` names no target of it. A
+project that needs one of them runs the task through `run_task`, as a bundle of one `stream` resource, under another
+key, since the bundle key hashes each resource's section by its name.
 
 ## Resources and access modes
 
@@ -179,32 +239,44 @@ A `Resource` is a dataset section read in one access mode, its `access`:
   ([Pulled partitions](#pulled-partitions)); rules on it are a `ConfigError` ("rules bind to the streamed resource");
 - `lookup`: a partitioned source read partition by partition on demand: `resources.partitions(name)` lists the labels
   in natural order ([`partitions.md`](partitions.md)), and `resources.lookup(name, label)` returns one partition whole,
-  as one validated batch stamped with its label; a label the source does not list is a `ReaderError`;
+  as one validated batch stamped with its label; a label the source does not list is a `ReaderError`, as is any label
+  where it lists none;
 - `table`: a source of one partition read whole by `resources.table(name)` on first use and kept for the run; a source
-  of several partitions is a `ReaderError`, a partitioned source being read by lookup;
+  of several partitions is a `ReaderError`, a partitioned source being read by lookup. A table being one partition, or
+  none, the reader of a flat store lists one label for it, `FLAT_PARTITION`; over a source that lists none, which its
+  reader must accept ([The reader](#the-reader)), the table is a batch of no rows, of the contract's names and dtypes;
 - `attrs`: the source's attributes, `resources.attrs(name)`, read on first use and kept for the run: a read-only
-  mapping of keys exactly `str` to values exactly `str`, `int`, `float`, `bool` or `None`.
+  mapping of keys exactly `str` to values exactly `str`, `int`, `float`, `bool` or `None`. It may omit `columns`, since
+  its reader reads no column; a reader that declares a widened or converted column, or finds its files by column name as
+  `npy` does, needs them. In every other mode the omission is refused as a missing field, when the resource is
+  validated: a type checker lets a constructor call pass. A subclass of `Resource` that declares `columns` itself, with
+  a default or under an alias, keeps what it declares. In a union of `Resource` and a type of the project's own, an
+  `attrs` mapping without `columns` may fit both: a setting only one of them has decides, and of two that fit alike
+  Pydantic takes the first listed (in left-to-right mode, the first that fits), so list the project's own type first.
 
 A task's resources form a bundle, a mapping of names to resources driven by exactly one, streamed or pulled: a second
 `stream` resource, or a `random` one beside a `stream` one or a second `random`, is a `ConfigError` at its `access`. A
-name is one segment of a dotted path (not empty, no `.`) and never `stream`, the manifest's own section. The consumer
-is served every resource but the stream, by name, through `Resources`, on the consumer's thread only, since a reader in
-a session serves one read at a time: a name the bundle lacks, or a resource asked in another mode than its own, is a
-`ValueError`. A pulled resource is served as a lookup is, by `partitions` and `lookup`. Another thread or process
-reads a partition through a reader of its own, built from the resource's section (`build_reader`), whose
-`read_partition(label)` keeps nothing between calls.
+name is one segment of a dotted path (a `str`, not empty, no `.`) and never `stream`, the manifest's own section. The
+consumer is served every resource but the stream, by name, through `Resources`, on the consumer's thread only, since a
+reader in a session serves one read at a time: a name the bundle lacks, or a resource asked in another mode than its
+own, is a `ValueError`. A pulled resource is served as a lookup is, by `partitions` and `lookup`. Another thread or
+process reads a partition through a reader of its own, built from the resource's section (`build_reader`), whose
+`read_partition(label)` keeps nothing between calls. `resources.section(name)` returns that section for a resource of
+any mode: the configured one or, where its `source` is relative to its upstream target, a copy with the `source` bound
+to it, `relative_to_upstream` false, and all else, a subclass's own fields and cached values included, as configured. A
+section is `unbound` while its `source` still names a place in an upstream target, and `build_reader` refuses it.
 
 A source's partitions are all listed and read: labels a task must not read are excluded before reading, by an option
 of the project's reader, so the listing, the key and the manifest's `partitions` leave them out alike.
 
 Each reader reads inside its session, so its source is listed once and each file of a streamed or looked-up resource
-opened once per run; a pulled resource, read in a one-pass session, keeps one partition's files open at a time and
-reopens a file pulled again after another ([Pulled partitions](#pulled-partitions)). A lookup keeps
-every file it reads open until the run ends, with each open file's metadata in memory (a Parquet part's footer),
-counting toward the process's open-file limit with every other open file: at the limit the next open fails, publishing
-nothing, and the temporary sibling may stay until the next build of that target. Raise the limit where the platform
-allows it, else look up fewer files in one task. A table's size and the number of files a lookup reads are the
-project's to bound.
+opened once per resource: two resources over one source each open it, each reader having a session of its own. A pulled
+resource, read in a one-pass session, keeps one partition's files open at a time and reopens a file pulled again after
+another ([Pulled partitions](#pulled-partitions)). A lookup keeps every file it reads open until the run ends, with each
+open file's metadata in memory (a Parquet part's footer), counting toward the process's open-file limit with every other
+open file: at the limit the next open fails, publishing nothing, and the temporary sibling may stay until the next build
+of that target. Raise the limit where the platform allows it, else look up fewer files in one task. A table's size and
+the number of files a lookup reads are the project's to bound.
 
 ## `run_task`
 
@@ -216,16 +288,20 @@ step by step, with these differences:
    and an `upstream` mapping that is empty or names a resource the bundle lacks is a `ValueError`. A section named
    `stream` or like a resource is a `ValueError`, as is a `task` that is not one plain name; a bundle
    not driven by exactly one resource, streamed or pulled, or a resource name refused, is a `ConfigError` at its path
-   under `inputs`. Every resource's reader and the stream's rules are built before any target exists. A `random`
-   driver whose consumer is no `ResourceConsumer` is a `ValueError` before any build, whether its target exists or not.
-2. The key hashes every resource's section by name, its access mode and rules included, the `stream` section, the link
-   and each project section by name ([Keys](#keys)). The link takes one form per `upstream`:
+   under `inputs`, as is a `source` relative to its upstream target when the call names no such target or the path could
+   leave it ([below](#a-source-relative-to-its-upstream-target)). Every resource's reader and the stream's rules are
+   built before any target exists. A `random` driver whose consumer is no `ResourceConsumer` is a `ValueError` before
+   any build, whether its target exists or not.
+2. The key hashes every resource's section by name, its access mode and rules included, the `stream` section, the link,
+   each project section by name and, for a resource whose `source` is relative to its upstream target, that target's
+   task ([Keys](#keys)). The link takes one form per `upstream`, a file outside the target it must lie in being a
+   `ValueError`, or a `ConfigError` at a `source` relative to that target:
    - none: the fingerprint of every file the resources' readers resolve, a file several read entered once;
-   - a target (a `Path`): that target's key, recorded as `upstream_key`, and every file any resource reads must lie
-     inside that target;
-   - a mapping of resource names to targets: each named target's key, recorded in `upstream_keys`, each named
-     resource's files lying inside its own target, and the fingerprint of every other resource's files, which the run
-     checks after the stream as it checks a task without upstream.
+   - a target (a `Path`): that target's key, recorded as `upstream_key`, its task recorded for every resource in
+     `upstream_tasks`, and every file any resource reads must lie inside that target;
+   - a mapping of resource names to targets: each named target's key, recorded in `upstream_keys`, and its task in
+     `upstream_tasks`, each named resource's files lying inside its own target, and the fingerprint of every other
+     resource's files, which the run checks after the stream as it checks a task without upstream.
 3. A `ResourceConsumer` gets the `Resources` object in `begin`, before the first batch; a plain `Consumer` runs as under
    `produce`, and a `random` driver's consumer pulls its partitions ([Pulled partitions](#pulled-partitions)).
 4. The stream's rules, when it has them, clean each batch before the consumer sees it: a batch they empty is skipped,
@@ -243,6 +319,64 @@ step by step, with these differences:
    targets read as dirty. Both are checked on every call but recorded only when the target is built: a reused target
    keeps its build's provenance, runs no git, and `rebuild` records anew.
 
+### A source relative to its upstream target
+
+A resource that names its upstream target by path gives its task a new key once the outputs root moves. With
+`relative_to_upstream`, its `source` is a path inside that target instead:
+
+```yaml
+inputs:
+  harvest:
+    reader: orchards
+    source: .  # the upstream target itself; `parts/a` is a path inside it
+    relative_to_upstream: true
+    access: stream
+    columns:
+      - {name: day, dtype: int64, role: time, unit: D}
+      - {name: tree, dtype: int64, role: key}
+      - {name: kilos, dtype: float32, role: value, unit: kg}
+```
+
+The call names the target as for any other resource, alone or in a mapping, `LATER` being the task's name here and
+`STREAM` its `StreamSection`:
+
+```python
+def run_later(
+    root: Path, inputs: Mapping[str, Resource], upstream: Path | Mapping[str, Path] | None, consumer: Consumer
+) -> Manifest:
+    """A later task over `upstream`: the harvest's target, or a mapping that names it for the resource `harvest`."""
+    return run_task(
+        task=LATER,
+        root=root,
+        inputs=inputs,
+        stream=STREAM,
+        sections={},
+        consumer=consumer,
+        upstream=upstream,
+    )
+```
+
+Both are quoted from `dev/tests/test_upstreams.py`, whose tests run them; `dev/tests/test_guides.py` checks the quotes.
+
+- **The reader** gets the path absolute and normalized: without a trailing slash or a `.` segment, the separators the
+  platform's, the links in the target's own path followed. `source` is then a path, so a format whose source is none
+  cannot be read this way.
+- **The key** hashes `source` as written, so `a` and `a/` give two keys, beside the upstream target's key and the name
+  of its task ([Keys](#keys)). [The hand-off](#a-projects-task-graph) says when the task is reused after a move. Two
+  targets of one task and key under two outputs roots are not told apart: a task that compares them names them by path.
+- **A reused target** keeps its build's manifest, whose `inputs` name the files where they were then, and a payload that
+  stored a path of its input keeps it. The upstream key and `upstream_tasks` still find the upstream target.
+- **The refusals** are each a `ConfigError`: at `inputs.harvest.relative_to_upstream` when the call names no upstream
+  target for the resource; at `inputs.harvest.source` when the `source` is no relative path or holds a `..`, which fails
+  at load too, and when a file the reader resolves lies outside the target, one reached through a link, say.
+- **Outside a run** the target is unknown, so `build_reader` refuses the configured section. The loader checks such a
+  resource wherever it checks any ([A project's configuration](#a-projects-configuration)), so a root's own validator
+  builds no reader for one the loader checks. A validator that checks a lone resource nested in a section, which the
+  loader leaves unchecked, builds its reader, as other code does, from a copy of the section with two fields set:
+  `source`, to the absolute path inside the target, and `relative_to_upstream`, to false. A validator, which knows no
+  target, sets any absolute path instead, since building a reader opens no source. With the second field alone, `source`
+  would start at the working directory.
+
 ## Pulled partitions
 
 A task driven by a `random` resource streams nothing. Its consumer, a `ResourceConsumer`, gets the `Resources` object
@@ -257,11 +391,11 @@ The pulled resource is read in a one-pass session, so it keeps one partition's f
 consumer pulls, at the cost of reopening a file pulled again after another; a retaining session would hold every pulled
 file until the run ends, against the open-file limit a lookup accepts. `Resources` serves the consumer's thread only. A
 worker, in another thread or process, builds its own reader from the resource's section with `build_reader` and reads
-`read_partition(label)`. The driving process alone owns the staging directory and writes the manifest: a worker returns
-arrays, or writes files under the directory the consumer was given, closed before `finish` returns. DARE adds no
-shuffling, sharding, sampling or row range: a consumer orders and splits its pulls itself. In the third sample,
-`YieldsConsumer` pulls the orchards in reverse listing order and a spawned process reads the first one again through
-`read_in_child`.
+`read_partition(label)`; `resources.section(name)` gives the consumer that section. The driving process alone owns the
+staging directory and writes the manifest: a worker returns arrays, or writes files under the directory the consumer was
+given, closed before `finish` returns. DARE adds no shuffling, sharding, sampling or row range: a consumer orders and
+splits its pulls itself. In the third sample, `YieldsConsumer` pulls the orchards in reverse listing order and a spawned
+process reads the first one again through `read_in_child`.
 
 ## Rules on a project task
 
@@ -301,22 +435,26 @@ rows within it and the row, the row a row-by-row pass refuses first for any batc
 
 With rules, `report.json` holds the rows in and out, the drops per rule id, the fills per column and the first ten
 global rows of each id, as Preprocessing's report does. A stream of several partitions adds `partitions`, each listed
-label's rows, drops and fills keyed by label, a partition without rows at zero; a one-partition report keeps the five
-keys. The file's keys are sorted; the manifest's `partitions` gives the listing order.
+label's rows, drops and fills keyed by label, a partition without rows at zero; a report over one partition, or none,
+keeps the five keys. The file's keys are sorted; the manifest's `partitions` gives the listing order.
 
 ## String and date-time columns
 
 A column of dtype `string` holds NumPy's variable-width strings (`StringDType`): a project's reader yields them and its
-task streams them, while `validate_batch` refuses fixed-width text (`<U`) and Python objects in it. DARE's own tasks
-store fixed-width columns only: a `Workflow` refuses a string column ("dare's own tasks store fixed-width columns only: a
-string column needs a project task"), and every built-in reader declares the fixed-width dtypes in `DTYPES`
-("reader 'parquet' does not read string columns; it reads bool, float32, float64, int32, int64").
+task streams them, while `validate_batch` refuses fixed-width text (`<U`) and Python objects in it. A reader converts
+its text with `strings`, which refuses a missing value, anything that is not text and text NumPy cannot store, such as a
+lone surrogate. DARE's own tasks store fixed-width columns only: a `Workflow` refuses a string column ("dare's own tasks
+store fixed-width columns only: a string column needs a project task"), and every built-in reader declares the
+fixed-width dtypes in `DTYPES` ("reader 'parquet' does not read string columns; it reads bool, float32, float64, int32,
+int64").
 
-Date-times travel as an int64 column whose `unit` names the epoch unit (`ns`, `s`, `D`): the reader converts with
-`astype(np.int64)` and the consumer back with `astype("datetime64[<unit>]")`, NaT included. NaT reaches the rules as the
-int64 minimum, the earliest time: an ordering rule keeps it on a row it never compares (a key's first row ever or,
-keyless, a partition's first), counts it a duplicate after only NaT and out of order after a valid time; a range `min`
-above the minimum drops it, and `-.inf` keeps it. A project therefore drops missing times in its reader, or in a
+Date-times travel as an int64 column whose `unit` names the epoch unit (`ns`, `s`, `D`), one of NumPy's codes after an
+optional multiple (`10ms`): the reader converts with `datetime_counts`, which refuses a masked entry, and an array of
+another unit or dtype rather than rescale it, and the consumer back with `datetimes`, NaT included. Both refuse a column
+of any other unit, and both take a code at its word: a unit `m` meant as metres reads as minutes. NaT reaches the rules
+as the int64 minimum, the earliest time: an ordering rule keeps it on a row it never compares (a key's first row ever
+or, keyless, a partition's first), counts it a duplicate after only NaT and out of order after a valid time; a range
+`min` above the minimum drops it, and `-.inf` keeps it. A project therefore drops missing times in its reader, or in a
 registered family listed first.
 
 ## `run_workflow`
@@ -344,8 +482,10 @@ do. A duplicate name, a read that names no task of the graph, or a cycle is a `V
 - **The hand-off.** A task's `run` gets `Path(manifest.output)` of each task it reads, the target's current absolute
   path, built or reused, so the hand-off holds from any working directory and after an outputs root moves. The path
   still enters the reading task's key, since its `source` names the upstream: after an outputs root moves or is
-  re-linked, every task reading no target is reused, and every task reading one is rebuilt under a new key, its old
-  target left in place.
+  re-linked, every task reading no target is reused, and every task reading one by path is rebuilt under a new key, its
+  old target left in place. A `source` relative to its upstream target names no path: a task that states every `source`
+  it reads from a target that way is reused, provided every task it reads kept its key, while one that reads a target by
+  path gets a new key, and so does every task downstream of it.
 - **Status.** A task is `built` or `reused`, from its manifest's `built`; `failed` when its `run` raises an `Exception`
   or returns no manifest (`None`, an object lacking `built` or a field its summary line prints, an `output` no `Path`
   accepts), its exception kept in its outcome; `blocked` when it reads a failed task, directly or through another, and
@@ -399,14 +539,16 @@ so a section built in code leaves logging as it was.
 | Preprocessing | Reading's key and the `preprocessing` section |
 | A project's task through `produce` | the `dataset` and `stream` sections, the input fingerprint and each project section by name |
 | A project's task through `produce`, over an upstream | the `dataset` and `stream` sections, the upstream key and each project section by name |
-| A project's task through `run_task` | every resource's section by name (access mode and rules included), the `stream` section, the link (every resource's files' fingerprint; the upstream key; or, under a mapping, the named upstreams' keys and the other resources' files' fingerprint) and each project section by name |
+| A project's task through `run_task` | every resource's section by name (access mode and rules included), the `stream` section, the link (every resource's files' fingerprint; the upstream key; or, under a mapping, the named upstreams' keys and the other resources' files' fingerprint), each project section by name and, for a resource whose `source` is relative to its upstream target, that target's task |
 
 A section is hashed through the sha256 of its canonical JSON, defaults included. A changed contract, reader option,
 batch size or project setting therefore gives a new key, as does a changed input (path, size or modification time) of a
 task without upstream, or of a resource no upstream names, and no stale target is reused. A second task's key changes
 with its upstream's key, and so does its `dataset.source`, which names the upstream target: rebuilding the first task
 under a new key rebuilds the second. Under `run_task`, a changed resource, access mode or rule gives a new key, and the
-order a bundle is written in changes none.
+order a bundle is written in changes none. A `source` relative to its upstream target is hashed as written, so no path
+of the target enters the key through it; the name of the target's task does, since two tasks over the same inputs and
+sections share one key.
 
 `task_target(...)`, given `run_task`'s arguments without the consumer, `rebuild`, `code` and `packages`, returns the
 target `run_task` would publish, its key the last segment, without running the task: its checks, the sources'
@@ -414,7 +556,7 @@ resolution and the link included. A fingerprinted link stats the sources at that
 unchanged. A key exists once every file its task reads exists: before its upstream target is published, a downstream
 `task_target` raises what `run_task` would, the reader's "source not found: no file to read". A rebuilt target keeps
 its key, and so do the tasks reading it, reused over its new content unless rebuilt too; a moved upstream target moves
-its readers' keys, since their sources name it.
+its readers' keys where their sources name it by path, not where they are relative to it.
 
 A target's path is its key: a readable path beside it, such as a link named after a date or a setting, is the
 project's to build, from the manifest.
@@ -429,10 +571,16 @@ A manifest records two fields earlier versions of DARE did not write: `partition
 `widened`, the declared widenings. DARE reads an earlier manifest as one flat partition (`[""]`) without widenings. The
 compatibility is one way: an earlier DARE refuses a manifest holding the two fields ("not a manifest") while it finds
 the target complete under the same key, so two versions keep separate outputs roots or rebuild with `--force`. A task
-run through `run_task` also records `resources`, each resource's access mode, files and widenings by name;
-`upstream_keys`, each named upstream target's key, under a mapping of upstreams; and `project`, the `git` state of
-`code`'s repository and the `versions` of `packages`, read when the target is built. Each of the three is written only
-when set, so every other manifest keeps its fields, and a manifest written before them loads.
+run through `run_task` also records `resources`, each resource's access mode, files and widenings by name, and its
+conversions where its reader declares any; `upstream_keys`, each named upstream target's key, under a mapping of
+upstreams; `project`, the `git` state of `code`'s repository and the `versions` of `packages`, read when the target is
+built; and `upstream_tasks`, the task of each upstream target by the resource read from it, under either upstream form,
+a name that enters the key only for a resource whose `source` is relative to that target. Any task records `converted`,
+the conversions its reader declares, the driving one's under `run_task`. Each of the five is written only when set, so
+every other manifest keeps its fields, and a manifest written before them loads. An earlier DARE refuses a manifest
+holding `upstream_tasks` or `converted` ("not a manifest"), and loads one where only a resource's record holds
+`converted`. No key reads a declaration, so a target built before its reader made one is reused with the manifest it
+has.
 
 `built` is never written: it says what one call did, `True` on the manifest of the call that built the target, and a
 manifest read back holds `False`; a hand-written manifest holding it returns that value from a direct `read_manifest`

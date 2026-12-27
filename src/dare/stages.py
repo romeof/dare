@@ -5,8 +5,8 @@ payload; `task_target` names the target a `run_task` call publishes, before it r
 Every task streams batches from a producer (reader and contract) to a consumer (the rules and dare's writer, or the
 project's consumer), save a pulled task, whose consumer reads its partitions through `Resources` and is streamed none,
 and publishes its target all or nothing through one shared core, `build_target`: the target is named by its key, and its
-manifest records the task, its sections, inputs, row counts, partitions and declared widenings, and, for a task over
-resources, each resource, the upstream targets it names and the project's provenance its call names.
+manifest records the task, its sections, inputs, row counts, partitions, declared widenings and conversions, and, for a
+task over resources, each resource, the upstream targets it names and the project's provenance its call names.
 """
 
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
@@ -19,6 +19,7 @@ from dare.atomic import publish_directory, remove_directory, write_json
 from dare.constants import (
     REPORT_FILE,
     RESOURCE_ACCESS,
+    RESOURCE_CONVERTED,
     RESOURCE_INPUTS,
     RESOURCE_WIDENED,
     SECTION_DATASET,
@@ -32,8 +33,8 @@ from dare.constants import (
     TASK_READING,
 )
 from dare.contract import Batch, Partition
-from dare.errors import Location, ProvenanceError, ReaderError, TargetError, attach
-from dare.inputs import AccessMode, Bundle, Resource, Resources, build_resources, check_bundle
+from dare.errors import ConfigError, Location, ProvenanceError, ReaderError, TargetError, attach
+from dare.inputs import AccessMode, Bundle, Resource, Resources, bind_sources, build_resources, check_bundle
 from dare.keys import InputStat, Links, bundle_key, stat_inputs, target_dir, task_key
 from dare.provenance import (
     Manifest,
@@ -115,7 +116,8 @@ class Consumer(Protocol):
     No call changes the working directory while the outputs root or a source is relative, even for a moment, and none
     returns with it inside the staging directory: dare reads relative paths against it throughout the run, a
     prefetching stream in its own thread while the consumer's calls run, and Windows neither renames nor removes a
-    directory a process works in.
+    directory a process works in. A source relative to its upstream target is none of these: it is bound to the
+    target's absolute path at the call.
     """
 
     def consume(self, directory: Path, batch: Batch) -> None:
@@ -150,8 +152,8 @@ def produce(
     (see `Consumer` for a file held open). A streamed partition the listing taken before the stream lacks, or one
     arriving after a partition listed later, is a `TargetError` before the consumer sees its batch. A
     `PartitionConsumer` and a `FailureConsumer` are told of partition ends and of a failure as under `run_task`;
-    `begin` is `run_task`'s alone. No rule runs on this path, and the key, the rebuild switch, a project's provenance
-    and several upstream targets are `run_task`'s.
+    `begin` is `run_task`'s alone. No rule runs on this path, and the key, the rebuild switch, a project's provenance,
+    several upstream targets and a source relative to its upstream target are `run_task`'s.
 
     A `Resource` given as `dataset` (its access mode and rules are applied by `run_task`), a `task` that is not one
     plain name, a section named `dataset` or `stream` (the manifest's own), or an upstream that does not hold every
@@ -267,13 +269,18 @@ def run_task(
     changed during the run failing the build; with `upstream` a target of an earlier task, that target's key, recorded
     as `upstream_key`, every file read lying inside it; with `upstream` a mapping of resource names to targets, each
     named target's key, recorded in `upstream_keys`, each named resource's files lying inside its own target, beside
-    the fingerprint of the other resources' files, which the run checks as without upstream. Each reader reads inside
-    its session (`Reader.session`; a lookup's retaining its files until the run ends), so its source is listed once and
-    each file of a streamed or looked-up resource opened once, while a pulled resource, read in one pass, keeps one
-    partition's files open at a time and reopens a file pulled again after another; the sessions end after `finish`,
-    before the manifest is built. An existing target returns its manifest, `output` naming where the target is now,
-    without calling the consumer; with `rebuild` it is removed first and built again, so a failed rebuild leaves no
-    target. A raised exception publishes nothing and removes the staging directory, a `FailureConsumer` told first.
+    the fingerprint of the other resources' files, which the run checks as without upstream. The manifest records in
+    `upstream_tasks` the task of each upstream target by the resource read from it, every resource under one target and
+    each named resource under a mapping. Such a task enters the key only for a resource with `relative_to_upstream`,
+    its `source` relative to its upstream target: the call binds the `source` to the target's absolute path, and the
+    key hashes it as written beside the target's task, so a moved outputs root changes no key through it. Each reader
+    reads inside its session (`Reader.session`; a lookup's retaining its files until the run ends), so its source is
+    listed once and each file of a streamed or looked-up resource opened once, while a pulled resource, read in one
+    pass, keeps one partition's files open at a time and reopens a file pulled again after another; the sessions end
+    after `finish`, before the manifest is built. An existing target returns its manifest, `output` naming where the
+    target is now, without calling the consumer; with `rebuild` it is removed first and built again, so a failed rebuild
+    leaves no target. A raised exception publishes nothing and removes the staging directory, a `FailureConsumer` told
+    first.
 
     `code` names a directory of the project's repository, resolved at the call, whose git commit and dirty flag the
     manifest records when the target is built, after the stream, beside dare's own; `packages` names distributions
@@ -283,7 +290,9 @@ def run_task(
     A `task` that is not one plain name, a section named `stream` or like a resource, an upstream that does not hold
     every file read, an upstream mapping that is empty or names a resource the bundle lacks, or a `random` driver whose
     consumer is no `ResourceConsumer` is a `ValueError`; a configuration error, a bundle not driven by exactly one
-    resource, streamed or pulled, among them, is a `ConfigError` at its path under `inputs`.
+    resource, streamed or pulled, among them, is a `ConfigError` at its path under `inputs`, as are, for a resource with
+    `relative_to_upstream`, a missing upstream target, a `source` that is no relative path or holds a `..`, and a file
+    outside the target.
     """
     if code is not None and not code.is_dir():
         raise ProvenanceError(f"{code}: no such directory, so the manifest could not record its repository")
@@ -303,7 +312,7 @@ def run_task(
             return reused_manifest(planned.target)
         remove_directory(planned.target)
     readers, rules = planned.readers, planned.rules
-    resources = Resources(inputs, readers)
+    resources = Resources(planned.bound, readers)
     with ExitStack() as sessions:
         for name, reader in readers.items():
             sessions.enter_context(reader.session(retain=inputs[name].access is AccessMode.LOOKUP))
@@ -326,19 +335,23 @@ def run_task(
             resources={name: (inputs[name].access, reader) for name, reader in readers.items()},
             upstream_keys=planned.upstream_keys,
             project=project,
+            upstream_tasks=planned.upstream_tasks,
         )
 
 
 class _Planned(NamedTuple):
-    """What a `run_task` call settles before it builds: the driving resource's name, every resource's reader, the
-    stream's rules, the fingerprint the build checks the inputs against, the upstream key or keys, and the target."""
+    """What a `run_task` call settles before it builds: the driving resource's name, every resource's section, bound to
+    its upstream target, and reader, the stream's rules, the fingerprint the build checks the inputs against, the
+    upstream key or keys and their tasks, and the target."""
 
     driver: str
+    bound: dict[str, Resource]
     readers: dict[str, Reader]
     rules: RuleSet | None
     fingerprint: tuple[InputStat, ...] | None
     upstream_key: str | None
     upstream_keys: dict[str, str]
+    upstream_tasks: dict[str, str]
     target: Path
 
 
@@ -352,10 +365,12 @@ def _plan(
     upstream: Path | Mapping[str, Path] | None,
 ) -> _Planned:
     """The pre-build half of `run_task` and all of `task_target`: the task name, the bundle, the sections and an
-    upstream mapping checked, every resource built and its files resolved, then the link and the key."""
+    upstream mapping checked, every resource bound to its upstream target, built and its files resolved, then the link
+    and the key."""
     _check_task_name(task)
     driver = check_bundle(inputs, SECTION_INPUTS)
     _check_sections(sections, {SECTION_STREAM, *inputs})
+    targets: Mapping[str, Path] = {}  # the upstream target each resource is read from, by its name
     if isinstance(upstream, Mapping):
         if not upstream:
             raise ValueError("an upstream mapping names at least one resource; a task without upstream passes None")
@@ -363,25 +378,36 @@ def _plan(
         if unknown:
             names = ", ".join(sorted(inputs))
             raise ValueError(f"the upstream mapping names {unknown}, which the bundle lacks; its resources: {names}")
-    readers, rules = build_resources(inputs, stream.batch_rows, SECTION_INPUTS)
+        targets = upstream
+    elif upstream is not None:
+        targets = dict.fromkeys(inputs, upstream)
+    bound = bind_sources(inputs, targets, SECTION_INPUTS)
+    readers, rules = build_resources(bound, stream.batch_rows, SECTION_INPUTS)
     files = {name: reader.resolve() for name, reader in readers.items()}
+    # The dotted path of each source stated relative to its upstream target, by its resource's name.
+    opting = {name: f"{SECTION_INPUTS}.{name}.source" for name in inputs if inputs[name].relative_to_upstream}
     fingerprint: tuple[InputStat, ...] | None = None
     upstream_key: str | None = None
     upstream_keys: dict[str, str] = {}
+    upstream_tasks: dict[str, str] = {}
     link: tuple[InputStat, ...] | str | Links
     if upstream is None or isinstance(upstream, Mapping):
-        named: Mapping[str, Path] = {} if upstream is None else upstream
-        for name in sorted(named):
-            upstream_keys[name] = read_manifest(named[name]).key
-            _require_inside(files[name], named[name])
-        fingerprint = stat_inputs(_fingerprinted(files, named))
+        for name in sorted(targets):
+            manifest = read_manifest(targets[name])
+            upstream_keys[name], upstream_tasks[name] = manifest.key, manifest.task
+            _require_inside(files[name], targets[name], opting.get(name))
+        fingerprint = stat_inputs(_fingerprinted(files, targets))
         link = fingerprint if upstream is None else Links(fingerprint, upstream_keys)
     else:
-        upstream_key = read_manifest(upstream).key
-        _require_inside(_resolved_inputs(files), upstream)
+        manifest = read_manifest(upstream)
+        upstream_key = manifest.key
+        upstream_tasks = dict.fromkeys(sorted(inputs), manifest.task)  # every resource lies inside the one target
+        for name in sorted(inputs):  # one by one, so a refusal names the source of the resource it is about
+            _require_inside(_resolved_inputs({name: files[name]}), upstream, opting.get(name))
         link = upstream_key
-    target = target_dir(root, task, bundle_key(inputs, stream, link, sections))
-    return _Planned(driver, readers, rules, fingerprint, upstream_key, upstream_keys, target)
+    relative_to = {name: upstream_tasks[name] for name in opting}
+    target = target_dir(root, task, bundle_key(inputs, stream, link, sections, relative_to))
+    return _Planned(driver, bound, readers, rules, fingerprint, upstream_key, upstream_keys, upstream_tasks, target)
 
 
 def build_target(
@@ -397,6 +423,7 @@ def build_target(
     resources: Mapping[str, tuple[AccessMode, Reader]] | None = None,
     upstream_keys: Mapping[str, str] | None = None,
     project: Project | None = None,
+    upstream_tasks: Mapping[str, str] | None = None,
 ) -> Manifest:
     """Publish `target` all or nothing: `reader`'s batches, streamed as `settings` sets, go to `write_payload(directory,
     batches, labels)`, which writes the payload into the staging directory and returns the rows it holds; then the
@@ -412,8 +439,8 @@ def build_target(
     files, a file several read entered once), each resource's entry and the fingerprint check's files, those of the
     resources `upstream_keys` names no upstream target for, so the manifest names no file that neither the check nor an
     upstream key covers. A task whose driving resource is pulled (`random`) opens no stream: `write_payload` gets no
-    batch and no label (the consumer pulls through its `Resources`), and the manifest counts no row in. `upstream_keys`
-    and `project` go to the manifest (`build_manifest`)."""
+    batch and no label (the consumer pulls through its `Resources`), and the manifest counts no row in. `upstream_keys`,
+    `project` and `upstream_tasks` go to the manifest (`build_manifest`)."""
     labels = reader.partitions()
     pulled = resources is not None and any(mode is AccessMode.RANDOM for mode, _ in resources.values())
 
@@ -439,14 +466,16 @@ def build_target(
             resolved = {name: resource.resolve() for name, (_, resource) in resources.items()}
             inputs = _resolved_inputs(resolved)
             checked = _fingerprinted(resolved, upstream_keys or {})
-            described = {
-                name: {
+            described = {}
+            for name, (mode, resource) in resources.items():
+                described[name] = {
                     RESOURCE_ACCESS: mode.value,
                     RESOURCE_INPUTS: [str(path.resolve()) for path in resolved[name]],
                     RESOURCE_WIDENED: sorted(resource.widened()),
                 }
-                for name, (mode, resource) in resources.items()
-            }
+                converted = sorted(resource.converted())
+                if converted:  # left out otherwise, so every other record keeps its fields
+                    described[name][RESOURCE_CONVERTED] = converted
         manifest = build_manifest(
             task=task,
             key=target.name,
@@ -462,6 +491,8 @@ def build_target(
             resources=described,
             upstream_keys=upstream_keys,
             project=project,
+            upstream_tasks=upstream_tasks,
+            converted=sorted(reader.converted()),
         )
         if fingerprint is not None:
             _check_unchanged(checked, fingerprint)
@@ -500,12 +531,15 @@ def _check_sections(sections: Mapping[str, Frozen], reserved: Collection[str]) -
         raise ValueError(f"section name(s) {taken} are the manifest's own: name the project's sections otherwise")
 
 
-def _require_inside(paths: Iterable[Path], upstream: Path) -> None:
-    """Every file lies inside the upstream target (both resolved), so that target's key covers what is read."""
+def _require_inside(paths: Iterable[Path], upstream: Path, at: str | None = None) -> None:
+    """Every file lies inside the upstream target (both resolved), so that target's key covers what is read; the first
+    that does not is a `ValueError`, or a `ConfigError` at `at`, the dotted path of a source stated relative to that
+    target."""
     inside = upstream.resolve()
     for path in paths:
         if not path.resolve().is_relative_to(inside):
-            raise ValueError(f"{path} lies outside the upstream target {upstream}, whose key would not cover it")
+            message = f"{path} lies outside the upstream target {upstream}, whose key would not cover it"
+            raise ValueError(message) if at is None else ConfigError(at, message)
 
 
 def _resolved_inputs(files: Mapping[str, Sequence[Path]]) -> tuple[Path, ...]:

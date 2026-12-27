@@ -147,9 +147,12 @@ def open_intermediate(directory: Path, columns: tuple[Column, ...], batch_rows: 
 class _TargetReader(PartitionedReader, ArrowReader):
     """dare's reader of its own target: the intermediate in `<target>/data.parquet`, a part directory or one file, read
     as the registered reader of its format reads it (`ArrowReader`'s conversion, the part helpers), one partition at a
-    time. Its labels are the target's index's, else the one its manifest records, else the flat partition of a
-    directory without a manifest. Not registered: a configuration names a format, this reads a layout.
+    time. Its labels are the target's index's, else the one its manifest records, or none for a target of no partition,
+    else the flat partition of a directory without a manifest. Not registered: a configuration names a format, this
+    reads a layout.
     """
+
+    ACCEPTS_EMPTY_LISTING = True
 
     def __init__(self, target: Path, columns: tuple[Column, ...], batch_rows: int) -> None:
         super().__init__(str(target / DATA_DIR), NoOptions(), columns, batch_rows)
@@ -159,18 +162,21 @@ class _TargetReader(PartitionedReader, ArrowReader):
         return part_files(self.source)
 
     def _partitions(self) -> tuple[Partition, ...]:
-        """The index's labels; without an index, the one label the manifest records (several are a `TargetError`), or
-        the flat partition when the target has no manifest either."""
+        """The index's labels; without an index, the one label the manifest records, or none (several are a
+        `TargetError`, as is none beside recorded rows: a manifest that lost its labels), or the flat partition when the
+        target has no manifest either."""
         index = self._index()
         if index is not None:
             return tuple(index)
         manifest = manifest_path(self._target)
         if not manifest.is_file():
             return (FLAT_PARTITION,)
-        partitions = read_manifest(self._target).partitions
-        if len(partitions) > 1:
-            raise TargetError(f"{manifest}: {len(partitions)} partitions but no {INDEX_FILE} beside it")
-        return tuple(partitions)
+        recorded = read_manifest(self._target)
+        if len(recorded.partitions) > 1:
+            raise TargetError(f"{manifest}: {len(recorded.partitions)} partitions but no {INDEX_FILE} beside it")
+        if not recorded.partitions and recorded.rows_out:
+            raise TargetError(f"{manifest}: no partition but {recorded.rows_out} rows")
+        return tuple(recorded.partitions)
 
     def _iter_partition(self, label: Partition) -> Generator[Any, None, None]:
         """The record batches of the partition `label`: its rows in the index (the whole store without an index), read

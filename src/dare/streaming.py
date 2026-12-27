@@ -144,7 +144,7 @@ def rebatch(batches: Generator[Batch, None, None], batch_rows: int) -> Generator
     skipped.
 
     A batch never spans two partitions: the rows held are emitted when a batch of another partition arrives, so a
-    stream of one partition is cut as if it had none. A batch of `batch_rows` rows arriving with an empty buffer passes
+    stream of one partition is cut as a flat source's. A batch of `batch_rows` rows arriving with an empty buffer passes
     through unchanged; slices are views, and rows spanning two incoming batches are concatenated. Memory holds at most
     one incoming and one outgoing batch. Closing this generator closes `batches`.
     """

@@ -21,8 +21,15 @@ it (their conversion gives Python objects) and DARE's intermediate stores fixed-
   columns; it reads bool, float32, float64, int32, int64"). Amends [ADR 0002](0002-data-contract.md): the contract's
   dtypes gain `string`, refused at load wherever the reader or the task cannot carry it.
 - **Date-times as int64.** A date-time travels as an int64 column whose `unit` names its epoch unit (`ns`, `s`, `D`):
-  the reader converts with `astype(np.int64)` and the consumer back with `astype("datetime64[<unit>]")`. Days and
-  nanoseconds round-trip exactly through int64, NaT included (measured).
+  the reader converts with `datetime_counts` and the consumer back with `datetimes`. Days and nanoseconds round-trip
+  exactly through int64, NaT included (measured).
+- **Conversions that refuse** (added 2026-12-25, in place of bare `astype` calls). `datetime_counts` refuses an array
+  of another unit or dtype instead of rescaling it, and a masked entry, since re-batching drops the mask and leaves the
+  value under it; `datetimes` refuses counts that are not int64. Both refuse a column whose `unit` is none of NumPy's
+  epoch codes, with or without a leading multiple (`10ms`), and take a code at its word: a unit `m` meant as metres
+  converts as minutes. `strings`, a reader's conversion of its text, refuses a missing value, whatever marks it (`None`,
+  NaN, a string dtype's sentinel or a mask), and any item that is not text: a cast would let either through as text.
+  Text NumPy cannot store, such as a lone surrogate, it refuses at its row, which NumPy's own error does not name.
 
 ## Consequences
 

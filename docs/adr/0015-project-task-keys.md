@@ -19,6 +19,17 @@ target under its key.
   checked against the fingerprint, since a file inside an upstream target is not in it. The one-target form and its
   key are unchanged, and `produce` keeps its one dataset and its one-target `upstream`. Amends [ADR
   0009](0009-resources-and-run-task.md), whose link had two forms.
+- **A source relative to its upstream target** (added 2026-12-26). A resource with `relative_to_upstream: true` states
+  its `source` as a path inside its upstream target, `.` the target itself. `run_task` and `task_target` bind it to the
+  target's absolute path before its reader is built. The key hashes the `source` as written, the upstream key and, as a
+  part of its own, the task of the upstream target. A key hashes no task name, so two tasks over the same inputs and
+  sections share one; without that part, a task pointed from the target of one to that of the other would reuse what it
+  built over the first. The field is an added one (key stability, below), so no resource that leaves it out gets another
+  key. Each refusal is a `ConfigError` at its dotted path: no upstream target; a `source` that is no relative path or
+  holds a `..`, which the loader refuses too; a file outside the target. `Resources.section` gives a worker the bound
+  section, and `build_reader` refuses the configured one. Amends [ADR 0003](0003-reader-contract-and-registry.md), [ADR
+  0009](0009-resources-and-run-task.md), [ADR 0013](0013-consumer-protocol.md), [ADR 0014](0014-project-task-graph.md)
+  and [ADR 0016](0016-manifest-provenance.md).
 - **`task_target`.** It returns the target `run_task` publishes for the same arguments, its key the last segment,
   without running the task: the pre-build half of `run_task`, its checks, the sources' resolution and the link
   included. A fingerprinted link stats the sources at that call, so the key holds while they are unchanged. A key
@@ -42,7 +53,12 @@ target under its key.
   pinned `task_key` keys.
 - The key hashes configuration and inputs, never code ([ADR 0004](0004-content-addressed-targets.md)): after a code
   change, `rebuild` renews a target.
-- A moved upstream target moves its readers' keys, since their sources name it.
+- A moved upstream target moves its readers' keys, since their sources name it. Amended 2026-12-26: that holds for a
+  source that names the target by path. A relative one leaves the target's path out of the key, so a moved target
+  changes no key through it ([ADR 0014](0014-project-task-graph.md) says when the task is then reused).
+- Limits of a relative source (added 2026-12-26): two targets of one task and key under two outputs roots are not
+  told apart, so a task that compares them names them by path; and a reused target's manifest names its inputs where
+  they were at its build, while a payload that stored a path of its input keeps it.
 - Trade-offs: a failed rebuild leaves no target; a rebuilt target's readers keep their keys until rebuilt themselves.
 
 ## Alternatives
@@ -51,3 +67,6 @@ target under its key.
 - Hashing the upstream targets' content: every file read in full before the run.
 - A `rebuild` that removes the downstream targets too: in a graph, every task of the chain given `rebuild` does it,
   downstream after upstream.
+- The relative source stated elsewhere (added 2026-12-26): an argument of `run_task` would be repeated in `task_target`,
+  be unknown to the loader and need a part of its own in the key; a prefix in `source` would have DARE parse a string it
+  treats as opaque; a field of `DatasetSection` would reach `produce`, which keeps its one form of key.
